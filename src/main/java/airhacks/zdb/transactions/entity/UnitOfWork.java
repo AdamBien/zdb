@@ -1,23 +1,120 @@
 package airhacks.zdb.transactions.entity;
 
 import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.Deque;
+import java.util.List;
+import java.util.Optional;
+import java.util.function.Consumer;
 
+/// The changes of one session that take effect as a whole or not at all.
+/// A change registers how to undo it; the first change reserves the writer role until the unit of work ends.
 public class UnitOfWork {
 
+    long id;
+    Consumer<UnitOfWork> writerRole = _ -> {};
     Deque<Runnable> undoActions = new ArrayDeque<>();
+    List<Runnable> endActions = new ArrayList<>();
+    List<Savepoint> savepoints = new ArrayList<>();
+    List<String> lockedTables = new ArrayList<>();
+    volatile boolean writer;
+
+    public UnitOfWork() {
+    }
+
+    /// The writer role either reserves itself for the unit of work, waits, or rejects the request.
+    public UnitOfWork(long id, Consumer<UnitOfWork> writerRole) {
+        this.id = id;
+        this.writerRole = writerRole;
+    }
+
+    public long id() {
+        return this.id;
+    }
+
+    public void reserveWriterRole() {
+        if (this.writer) {
+            return;
+        }
+        this.writerRole.accept(this);
+        this.writer = true;
+    }
+
+    public boolean holdsWriterRole() {
+        return this.writer;
+    }
 
     public void onUndo(Runnable action) {
+        reserveWriterRole();
         this.undoActions.push(action);
     }
 
-    public void undo() {
-        while (!this.undoActions.isEmpty()) {
+    /// Runs when the unit of work ends, confirmed or undone. The action registered last runs first.
+    public void onEnd(Runnable action) {
+        this.endActions.add(action);
+    }
+
+    public int position() {
+        return this.undoActions.size();
+    }
+
+    public void undoTo(int position) {
+        while (this.undoActions.size() > position) {
             this.undoActions.pop().run();
         }
     }
 
+    public void undo() {
+        undoTo(0);
+        end();
+    }
+
     public void finish() {
         this.undoActions.clear();
+        end();
+    }
+
+    void end() {
+        this.savepoints.clear();
+        this.lockedTables.clear();
+        var actions = List.copyOf(this.endActions).reversed();
+        this.endActions.clear();
+        actions.forEach(Runnable::run);
+        this.writer = false;
+    }
+
+    public Optional<Savepoint> savepoint(String name) {
+        return this.savepoints.stream().filter(savepoint -> savepoint.name().equals(name)).findFirst();
+    }
+
+    public Savepoint setSavepoint(String name) {
+        var savepoint = new Savepoint(name, position());
+        this.savepoints.add(savepoint);
+        return savepoint;
+    }
+
+    /// Undoes the changes made since the savepoint and ends every later savepoint; the savepoint itself stays.
+    public void undoTo(Savepoint savepoint) {
+        undoTo(savepoint.position());
+        laterThan(savepoint).clear();
+    }
+
+    /// Ends the savepoint and, as Derby does, every later savepoint.
+    public void release(Savepoint savepoint) {
+        laterThan(savepoint).clear();
+        this.savepoints.remove(savepoint);
+    }
+
+    List<Savepoint> laterThan(Savepoint savepoint) {
+        return this.savepoints.subList(this.savepoints.indexOf(savepoint) + 1, this.savepoints.size());
+    }
+
+    public void lockTable(String table) {
+        reserveWriterRole();
+        this.lockedTables.add(table);
+    }
+
+    public List<String> lockedTables() {
+        return List.copyOf(this.lockedTables);
     }
 }
