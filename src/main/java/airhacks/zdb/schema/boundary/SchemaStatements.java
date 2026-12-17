@@ -77,7 +77,7 @@ public class SchemaStatements {
         this.definitions.defineTable(unit, schemaOf(name), table);
     }
 
-    @Requirement({ R2_1, R2_2, R2_3, R2_4, R2_6, R2_7 })
+    @Requirement({ R2_1, R2_2, R2_3, R2_4, R2_5, R2_6, R2_7 })
     public void changeTable(UnitOfWork unit, String statement) {
         var reader = StatementReader.of(statement);
         reader.expect("ALTER", "TABLE");

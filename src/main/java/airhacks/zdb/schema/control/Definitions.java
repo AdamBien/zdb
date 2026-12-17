@@ -6,6 +6,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import airhacks.zdb.schema.control.Rejection.Reason;
 import airhacks.zdb.schema.entity.Column;
@@ -31,6 +32,7 @@ public class Definitions {
     long generatedNames;
     volatile Map<String, Schema> confirmed;
     volatile UnitOfWork writer;
+    volatile ExistingRows existingRows = (_, _, _, _) -> {};
 
     public Definitions() {
         var builtIn = new Schema(BUILT_IN_SCHEMA);
@@ -293,6 +295,24 @@ public class Definitions {
         var validated = validated(schema, extended, false);
         changing(unit);
         schema.keep(validated);
+        requireFittingRows(unit, schema, table, validated, named);
+    }
+
+    /// The table is as it was when its rows violate an added key or constraint.
+    void requireFittingRows(UnitOfWork unit, Schema schema, Table earlier, Table extended, Table addition) {
+        var addedNames = Stream.concat(addition.keys().stream().map(Key::name), addition.constraints().stream().map(Constraint::name))
+                .collect(Collectors.toSet());
+        try {
+            this.existingRows.requireFitting(unit, schema, extended, addedNames);
+        } catch (Rejection rejection) {
+            schema.keep(earlier);
+            throw rejection;
+        }
+    }
+
+    /// From now on the rows of a table decide whether the table can take a new key or constraint.
+    public void checkExistingRowsWith(ExistingRows existingRows) {
+        this.existingRows = existingRows;
     }
 
     static void columnExists(Schema schema, Table table, String column) {

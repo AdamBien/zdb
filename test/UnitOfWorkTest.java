@@ -1,9 +1,12 @@
 import static airhacks.zdb.schema.Requirement.Rn.*;
+import airhacks.zdb.recovery.boundary.Databases;
+import airhacks.zdb.recovery.control.RunningDatabase;
 import airhacks.zdb.schema.Requirement.Rn;
 import airhacks.zdb.schema.boundary.SchemaStatements;
 import airhacks.zdb.schema.control.BuiltInTables;
 import airhacks.zdb.schema.control.Definitions;
 import airhacks.zdb.schema.control.Rejection;
+import airhacks.zdb.transactions.control.Session;
 import airhacks.zdb.transactions.entity.UnitOfWork;
 
 static final String OK = "OK";
@@ -15,8 +18,21 @@ record Fixture(Definitions definitions, SchemaStatements session, UnitOfWork uni
         return new Fixture(definitions, new SchemaStatements(definitions), new UnitOfWork());
     }
 
+    static Fixture of(RunningDatabase running) {
+        return new Fixture(running.definitions(), new SchemaStatements(running.definitions()), new UnitOfWork());
+    }
+
+    /// What the built-in tables show of tables and their columns.
+    List<Object> tablesAndColumns() {
+        return List.of(values("SYSTABLES", "TABLENAME"), values("SYSCOLUMNS", "COLUMNNAME"));
+    }
+
     Fixture laterSession() {
         return new Fixture(definitions, new SchemaStatements(definitions), unit);
+    }
+
+    Fixture laterSessionOf(UnitOfWork other) {
+        return new Fixture(definitions, session, other);
     }
 
     void run(String sql) {
@@ -103,7 +119,69 @@ static Check check(String subject, Function<Fixture, Object> actual, Object expe
     return new Check(subject, actual, expected);
 }
 
+static final List<String> CONFIRMED = List.of("CREATE TABLE K (A INT)", "CREATE TABLE L (A INT)");
+static final List<String> UNFINISHED = List.of("CREATE TABLE U (A INT)", "ALTER TABLE K ADD COLUMN B INT", "DROP TABLE L");
+static final List<Object> ONLY_CONFIRMED = List.of(List.of("K", "L"), List.of("A", "A"));
+
+static Path emptyPlace() {
+    try {
+        return Files.createTempDirectory("zdb-schema-").resolve("db");
+    } catch (IOException failure) {
+        throw new UncheckedIOException(failure);
+    }
+}
+
+/// The application leaves a unit of work unfinished, stops the database, and starts it again.
+static Object afterStop() {
+    var place = emptyPlace();
+    var databases = new Databases();
+    var running = databases.startDatabase(place).running();
+    var session = new Session(running.work());
+    var fixture = Fixture.of(running);
+    CONFIRMED.forEach(sql -> session.run(unit -> fixture.laterSessionOf(unit).run(sql)));
+    session.chooseConfirmation(false);
+    UNFINISHED.forEach(sql -> session.run(unit -> fixture.laterSessionOf(unit).run(sql)));
+    databases.stopDatabase(running);
+    return Fixture.of(databases.startDatabase(place).running()).tablesAndColumns();
+}
+
+/// Another application leaves a unit of work unfinished and ends without a stop; this application then starts the database.
+static Object afterCrash() {
+    var place = emptyPlace();
+    var command = new ArrayList<>(List.of(ProcessHandle.current().info().command().orElse("java"), "-ea", "--source", "25",
+            "--class-path", System.getProperty("java.class.path"), "test/OtherApplication.java", place.toString()));
+    command.addAll(CONFIRMED);
+    command.add("AUTOCOMMIT OFF");
+    command.addAll(UNFINISHED);
+    command.add("HALT");
+    try {
+        var process = new ProcessBuilder(command).redirectErrorStream(true).start();
+        var said = process.inputReader().readLine();
+        process.waitFor();
+        return "ready".equals(said) ? Fixture.of(new Databases().startDatabase(place).running()).tablesAndColumns() : String.valueOf(said);
+    } catch (IOException failure) {
+        throw new UncheckedIOException(failure);
+    } catch (InterruptedException _) {
+        Thread.currentThread().interrupt();
+        return "interrupted";
+    }
+}
+
+record Stop(Rn req, String subject, Supplier<Object> actual, Object expected) {
+}
+
+static List<Stop> stops() {
+    return List.of(
+        new Stop(R11_2, "tables and columns after a stop and a start", () -> afterStop(), ONLY_CONFIRMED),
+        new Stop(R11_2, "tables and columns after an end without a stop", () -> afterCrash(), ONLY_CONFIRMED));
+}
+
 void main() {
+    for (var stop : stops()) {
+        var actual = stop.actual().get();
+        assert stop.expected().equals(actual) : "%s — %s — %s expected %s but was %s"
+                .formatted(stop.req(), stop.req().statement(), stop.subject(), stop.expected(), actual);
+    }
     for (var c : cases()) {
         var fixture = Fixture.create();
         c.setup().forEach(fixture::run);

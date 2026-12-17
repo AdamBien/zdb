@@ -94,6 +94,8 @@ public class Rejection extends RuntimeException {
         NAME_MISSING("ZDB02", "A database without storage needs a name."),
         COPY_FAILED("ZDB03", "The backup copy at {0} could not be written: {1}."),
         DATABASE_NOT_RUNNING("ZDB04", "The database {0} is not running."),
+        FOREIGN_KEY_NOT_MATCHED("X0Y45", "Foreign key constraint ''{0}'' cannot be added to or enabled on table {1} because one or more foreign keys do not have matching referenced keys.  "),
+        CHECK_NOT_MET("X0Y59", "Attempt to add or enable constraint(s) on table ''{1}'' failed because the table contains {2} row(s) that violate the following check constraint(s): {0}."),
         TEMPORARY_TABLE_SCHEMA("428EK", "The qualifier for a declared global temporary table name must be SESSION.");
 
         String sqlState;

@@ -1,4 +1,6 @@
 import static airhacks.zdb.schema.Requirement.Rn.*;
+import airhacks.zdb.rows.boundary.RowStatements;
+import airhacks.zdb.rows.control.StoredRows;
 import airhacks.zdb.schema.Requirement.Rn;
 import airhacks.zdb.schema.boundary.SchemaStatements;
 import airhacks.zdb.schema.control.BuiltInTables;
@@ -8,20 +10,21 @@ import airhacks.zdb.transactions.entity.UnitOfWork;
 
 static final String OK = "OK";
 
-record Fixture(Definitions definitions, SchemaStatements session, UnitOfWork unit) {
+record Fixture(Definitions definitions, SchemaStatements session, UnitOfWork unit, RowStatements rows) {
 
     static Fixture create() {
         var definitions = new Definitions();
-        return new Fixture(definitions, new SchemaStatements(definitions), new UnitOfWork());
+        return new Fixture(definitions, new SchemaStatements(definitions), new UnitOfWork(), new RowStatements(definitions, new StoredRows()));
     }
 
     Fixture laterSession() {
-        return new Fixture(definitions, new SchemaStatements(definitions), unit);
+        return new Fixture(definitions, new SchemaStatements(definitions), unit, rows);
     }
 
     void run(String sql) {
         var words = sql.strip().toUpperCase().split("\\s+");
         switch (words.length > 1 ? words[0] + " " + words[1] : words[0]) {
+            case "INSERT INTO" -> rows.addRows(unit, sql);
             case "UNDO" -> unit.undo();
             case "FINISH" -> unit.finish();
             case "CREATE SCHEMA" -> session.defineSchema(unit, sql);
@@ -147,6 +150,17 @@ static List<Case> cases() {
             List.of(
                 shows("SYSCOLUMNS", List.of("INTEGER", "INTEGER NOT NULL"), "COLUMNDATATYPE"),
                 shows("SYSCOLUMNS", Arrays.asList(null, "7"), "COLUMNDEFAULT"))),
+        new Case(R2_5, List.of(TABLE.getFirst(), "CREATE TABLE P (ID INT NOT NULL PRIMARY KEY)", "INSERT INTO P VALUES (1)",
+                "INSERT INTO T VALUES (1, 5), (1, -2), (2, 5)"),
+            List.of(
+                rejected("ALTER TABLE T ADD CONSTRAINT T_PK PRIMARY KEY (A)", "23505"),
+                rejected("ALTER TABLE T ADD CONSTRAINT T_U UNIQUE (A)", "23505"),
+                rejected("ALTER TABLE T ADD CONSTRAINT T_FK FOREIGN KEY (A) REFERENCES P (ID)", "X0Y45"),
+                rejected("ALTER TABLE T ADD CONSTRAINT T_CK CHECK (B > 0)", "X0Y59"),
+                ok("ALTER TABLE T ADD CONSTRAINT T_FITS CHECK (B > -5)"),
+                ok("ALTER TABLE T ADD CONSTRAINT T_UNIQUE UNIQUE (A, B)")),
+            List.of(shows("SYSCONSTRAINTS", List.of("U", "C", "P"), "TYPE"),
+                shows("SYSCOLUMNS", List.of("A", "B", "ID"), "COLUMNNAME"))),
         new Case(R2_6, TABLE,
             List.of(rejected("ALTER TABLE NOPE ADD COLUMN C INT", "42Y55")),
             List.of(shows("SYSTABLES", List.of("T"), "TABLENAME"))),

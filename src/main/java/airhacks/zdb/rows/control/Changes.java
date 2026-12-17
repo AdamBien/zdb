@@ -44,6 +44,47 @@ public class Changes {
     public Changes(Definitions definitions, StoredRows stored) {
         this.definitions = definitions;
         this.stored = stored;
+        definitions.checkExistingRowsWith(this::requireFitting);
+    }
+
+    /// Rejects, as Derby does, a key or constraint that `schema` adds to a table whose rows violate it.
+    void requireFitting(UnitOfWork unit, Schema schema, Table table, Set<String> addedNames) {
+        var draft = new Draft(unit);
+        var target = new Target(schema, table);
+        var rows = draft.rows(target);
+        table.keys().stream().filter(key -> addedNames.contains(key.name()))
+                .forEach(key -> requireDistinct(rows, target.positions(key.columns()), key.name(), table.name()));
+        table.constraints().stream().filter(constraint -> addedNames.contains(constraint.name()))
+                .forEach(constraint -> requireFitting(draft, target, constraint));
+    }
+
+    void requireFitting(Draft draft, Target target, Constraint constraint) {
+        var tableName = "\"%s\".\"%s\"".formatted(target.schema().name(), target.table().name());
+        if (constraint.isForeignKey() && !unmatched(draft, new Reference(target, constraint)).isEmpty()) {
+            throw Reason.FOREIGN_KEY_NOT_MATCHED.of(constraint.name(), tableName);
+        }
+        if (!constraint.isForeignKey() && violations(draft, target, constraint) > 0) {
+            throw Reason.CHECK_NOT_MET.of(constraint.name(), tableName, violations(draft, target, constraint));
+        }
+    }
+
+    /// The keys of the rows that point to no row of the referenced table.
+    List<List<Object>> unmatched(Draft draft, Reference reference) {
+        var foreignKey = reference.foreignKey();
+        var parent = target(draft.visible, new Name(foreignKey.referencedSchema(), foreignKey.referencedTable()));
+        var parentKeys = keys(draft.rows(parent), parent.positions(foreignKey.referencedColumns()));
+        var positions = reference.child().positions(foreignKey.columns());
+        return draft.rows(reference.child()).stream().map(row -> row.key(positions)).flatMap(Optional::stream)
+                .filter(key -> !parentKeys.contains(key)).toList();
+    }
+
+    /// As in Derby, a row violates a check only when the condition of the check is false for it.
+    static long violations(Draft draft, Target target, Constraint check) {
+        var condition = QuestionReader.of(check.check()).wholeExpression();
+        var scope = target.scope(target.table().name());
+        var calculation = draft.answering.calculation();
+        return draft.rows(target).stream().map(row -> calculation.value(condition, scope.with(row.values())))
+                .filter(Boolean.FALSE::equals).count();
     }
 
     record Target(Schema schema, Table table) {
@@ -391,14 +432,8 @@ public class Changes {
         }
     }
 
-    /// As in Derby, a row violates a check only when the condition of the check is false for it.
     static void requireCheck(Draft draft, Target target, Constraint check) {
-        var condition = QuestionReader.of(check.check()).wholeExpression();
-        var scope = target.scope(target.table().name());
-        var calculation = draft.answering.calculation();
-        var violated = draft.rows(target).stream().map(row -> calculation.value(condition, scope.with(row.values())))
-                .anyMatch(Boolean.FALSE::equals);
-        if (violated) {
+        if (violations(draft, target, check) > 0) {
             throw Reason.CHECK_VIOLATED.of(target.schema().name() + "." + target.table().name(), check.name());
         }
     }
@@ -421,11 +456,7 @@ public class Changes {
 
     void requireReferenced(Draft draft, Reference reference, Target statementTarget, String operation) {
         var foreignKey = reference.foreignKey();
-        var parent = target(draft.visible, new Name(foreignKey.referencedSchema(), foreignKey.referencedTable()));
-        var parentKeys = keys(draft.rows(parent), parent.positions(foreignKey.referencedColumns()));
-        var positions = reference.child().positions(foreignKey.columns());
-        var orphan = draft.rows(reference.child()).stream().map(row -> row.key(positions)).flatMap(Optional::stream)
-                .filter(key -> !parentKeys.contains(key)).findFirst();
+        var orphan = unmatched(draft, reference).stream().findFirst();
         if (orphan.isPresent()) {
             throw Reason.FOREIGN_KEY_VIOLATED.of(foreignKey.name(), statementTarget.table().name(), operation, keyText(orphan.get()));
         }
