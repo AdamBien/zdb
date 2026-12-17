@@ -100,7 +100,7 @@
 /// - Connection
 ///
 /// ## Decisions
-/// - D1 — The capability is named `jdbc` after the interface it serves. _(rejected: `connections`; `driver`)_
+/// - D1 — The capability is named `jdbc` after the interface it serves. _(why: it is the name a Java developer looks for, and it appears in the driver class name that applications configure, beside the `jdbc:zdb:` prefix; rejected: `connections`, which is also too close to `sessions`; `driver`)_
 /// - D2 — `jdbc` is a capability of its own on top of `sessions` and `recovery`. _(rejected: an extension of `sessions`; a replacement of `sessions`)_
 /// - D3 — The address prefix is `jdbc:zdb:`, with Derby's address shape after it. _(rejected: `jdbc:derby:`; both prefixes)_
 /// - D4 — An address names a database without storage or a database at a place. _(rejected: databases without storage only)_
