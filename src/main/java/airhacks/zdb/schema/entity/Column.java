@@ -34,6 +34,22 @@ public record Column(String name, Kind kind, String type, boolean mustHaveValue,
         }
     }
 
+    /// Derby keeps this text as the default of a column whose automatic number the application may replace.
+    public static final String NUMBERED_BY_DEFAULT = "GENERATED_BY_DEFAULT";
+
+    public boolean acceptsGivenNumber() {
+        return !this.automaticNumbering || NUMBERED_BY_DEFAULT.equals(this.defaultValue);
+    }
+
+    public Optional<String> defaultLiteral() {
+        return this.automaticNumbering ? Optional.empty() : Optional.ofNullable(this.defaultValue);
+    }
+
+    /// The name of the type without its sizes.
+    public String typeName() {
+        return this.type.contains("(") ? this.type.substring(0, this.type.indexOf('(')).strip() : this.type;
+    }
+
     public String dataType() {
         return this.mustHaveValue ? this.type + " NOT NULL" : this.type;
     }

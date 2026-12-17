@@ -35,6 +35,19 @@ public class Rejection extends RuntimeException {
         VIEW_RELIES_ON_IT("X0Y23", "Operation ''{0}'' cannot be performed on object ''{1}'' because VIEW ''{2}'' is dependent on that object."),
         CONSTRAINT_RELIES_ON_IT("X0Y25", "Operation ''{0}'' cannot be performed on object ''{1}'' because {2} ''{3}'' is dependent on that object."),
         INDEX_IN_OTHER_SCHEMA("X0Y26", "Index ''{0}'' is required to be in the same schema as table ''{1}''."),
+        NULL_NOT_ALLOWED("23502", "Column ''{0}''  cannot accept a NULL value."),
+        FOREIGN_KEY_VIOLATED("23503", "{2} on table ''{1}'' caused a violation of foreign key constraint ''{0}'' for key {3}.  The statement has been rolled back."),
+        DUPLICATE_KEY("23505", "The statement was aborted because it would have caused a duplicate key value in a unique or primary key constraint or unique index identified by ''{0}'' defined on ''{1}''."),
+        TRUNCATION("22001", "A truncation error was encountered trying to shrink {0} ''{1}'' to length {2}."),
+        OUT_OF_RANGE("22003", "The resulting value is outside the range for the data type {0}."),
+        INVALID_DATE_TIME("22007", "The syntax of the string representation of a date/time value is incorrect."),
+        INCOMPATIBLE_TYPES("42821", "Columns of type ''{0}'' cannot hold values of type ''{1}''. "),
+        VALUE_COUNT_MISMATCH("42802", "The number of values assigned is not the same as the number of specified or implied columns."),
+        DUPLICATE_COLUMN_IN_LIST("42X13", "Column name ''{0}'' appears more than once times in the column list of an INSERT statement. "),
+        VIEW_NOT_UPDATABLE("42Y24", "View ''{0}'' is not updatable. (Views are currently not updatable.) "),
+        BUILT_IN_TABLE("42Y25", "''{0}'' is a system table.  Users are not allowed to modify the contents of this table."),
+        AUTOMATIC_NUMBER_GIVEN("42Z23", "Attempt to modify an identity column ''{0}''. "),
+        TABLE_TO_EMPTY_IS_REFERENCED("XCL48", " TRUNCATE TABLE is not permitted on ''{0}'' because unique/primary key constraints on this table are referenced by enabled foreign key constraints from other tables. "),
         TEMPORARY_TABLE_SCHEMA("428EK", "The qualifier for a declared global temporary table name must be SESSION.");
 
         String sqlState;

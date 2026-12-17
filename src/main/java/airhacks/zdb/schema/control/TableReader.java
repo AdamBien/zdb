@@ -154,14 +154,16 @@ public class TableReader {
     }
 
     Column automaticNumbering(Column column) {
-        if (!this.reader.accept("ALWAYS")) {
+        var always = this.reader.accept("ALWAYS");
+        if (!always) {
             this.reader.expect("BY", "DEFAULT");
         }
         this.reader.expect("AS", "IDENTITY");
         if (this.reader.sees("(")) {
             this.reader.parenthesized();
         }
-        return new Column(column.name(), column.kind(), column.type(), true, column.defaultValue(), true);
+        var marker = always ? column.defaultValue() : Column.NUMBERED_BY_DEFAULT;
+        return new Column(column.name(), column.kind(), column.type(), true, marker, true);
     }
 
     static Kind kindOf(String type) {

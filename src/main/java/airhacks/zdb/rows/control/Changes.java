@@ -1,0 +1,321 @@
+package airhacks.zdb.rows.control;
+
+import static airhacks.zdb.rows.Requirement.Rn.*;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.function.Predicate;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
+import airhacks.zdb.rows.Requirement;
+import airhacks.zdb.rows.entity.Row;
+import airhacks.zdb.schema.control.Definitions;
+import airhacks.zdb.schema.control.Rejection.Reason;
+import airhacks.zdb.schema.control.StatementReader;
+import airhacks.zdb.schema.control.StatementReader.Name;
+import airhacks.zdb.schema.entity.Column;
+import airhacks.zdb.schema.entity.Constraint;
+import airhacks.zdb.schema.entity.Schema;
+import airhacks.zdb.schema.entity.Table;
+import airhacks.zdb.transactions.entity.UnitOfWork;
+
+/// Adds, changes and removes rows. A statement first drafts the new rows of every table it touches,
+/// then checks the draft against the definitions, and keeps it only when every check passes.
+public class Changes {
+
+    static final String ADD = "INSERT";
+    static final String CHANGE = "UPDATE";
+    static final String REMOVE = "DELETE";
+
+    Definitions definitions;
+    StoredRows stored;
+
+    public Changes(Definitions definitions, StoredRows stored) {
+        this.definitions = definitions;
+        this.stored = stored;
+    }
+
+    record Target(Schema schema, Table table) {
+
+        List<Integer> positions(List<String> columnNames) {
+            return columnNames.stream().map(name -> this.table.position(name) - 1).toList();
+        }
+
+        boolean is(Target other) {
+            return this.table.id().equals(other.table.id());
+        }
+    }
+
+    record Reference(Target child, Constraint foreignKey) {
+    }
+
+    /// The new rows of the tables one statement touches, as the unit of work would see them.
+    class Draft {
+
+        UnitOfWork unit;
+        Definitions visible;
+        Map<String, Target> touched = new LinkedHashMap<>();
+        Map<String, List<Row>> changed = new LinkedHashMap<>();
+
+        Draft(UnitOfWork unit) {
+            this.unit = unit;
+            this.visible = Changes.this.definitions.seenBy(unit);
+        }
+
+        List<Row> rows(Target target) {
+            var id = target.table().id();
+            return this.changed.containsKey(id) ? this.changed.get(id) : Changes.this.stored.of(target.table(), this.unit);
+        }
+
+        void put(Target target, List<Row> rows) {
+            this.touched.put(target.table().id(), target);
+            this.changed.put(target.table().id(), List.copyOf(rows));
+        }
+
+        void keep() {
+            Changes.this.stored.replace(this.unit, this.changed);
+        }
+    }
+
+    @Requirement({ R7_3, R7_4 })
+    Target target(Definitions visible, Name name) {
+        var schemaName = name.schemaOr(Definitions.DEFAULT_SCHEMA);
+        var schema = visible.schema(schemaName);
+        if (schema.views().containsKey(name.name())) {
+            throw Reason.VIEW_NOT_UPDATABLE.of(name.asTyped());
+        }
+        var synonym = schema.synonyms().get(name.name());
+        if (synonym != null) {
+            return target(visible, new Name(synonym.targetSchema(), synonym.targetName()));
+        }
+        var table = schema.tables().get(name.name());
+        if (table == null) {
+            throw Reason.NO_SUCH_RELATION.of(name.asTyped());
+        }
+        if (Definitions.BUILT_IN_SCHEMA.equals(schemaName)) {
+            throw Reason.BUILT_IN_TABLE.of(name.asTyped());
+        }
+        return new Target(schema, table);
+    }
+
+    /// A check is a condition, and conditions belong to `query`. Until it exists, a table with a check takes no rows.
+    static void requireNoCheck(Table table) {
+        if (table.constraints().stream().anyMatch(constraint -> !constraint.isForeignKey())) {
+            throw Reason.NOT_IMPLEMENTED.of("rows for table '%s' with a CHECK constraint".formatted(table.name()));
+        }
+    }
+
+    static void requireColumns(Target target, List<String> columnNames) {
+        var table = target.table();
+        var unknown = table.firstUnknownColumn(columnNames);
+        if (unknown.isPresent()) {
+            throw Reason.NO_SUCH_COLUMN.of(unknown.get(), target.schema().name() + "." + table.name());
+        }
+        var seen = new HashSet<String>();
+        var repeated = columnNames.stream().filter(name -> !seen.add(name)).findFirst();
+        if (repeated.isPresent()) {
+            throw Reason.DUPLICATE_COLUMN_IN_LIST.of(repeated.get());
+        }
+    }
+
+    @Requirement({ R1_1, R1_2, R1_3, R1_4, R1_6, R1_7, R7_1, R7_5, R8_1, R8_4 })
+    public long add(UnitOfWork unit, Name name, List<String> columnNames, List<List<Object>> given) {
+        var draft = new Draft(unit);
+        var target = target(draft.visible, name);
+        var table = target.table();
+        requireNoCheck(table);
+        var named = columnNames.isEmpty() ? table.columns().stream().map(Column::name).toList() : columnNames;
+        requireColumns(target, named);
+        var added = given.stream().map(values -> newRow(table, named, values)).toList();
+        draft.put(target, Stream.concat(draft.rows(target).stream(), added.stream()).toList());
+        check(draft, target, ADD);
+        draft.keep();
+        return added.size();
+    }
+
+    Row newRow(Table table, List<String> named, List<Object> values) {
+        if (values.size() != named.size()) {
+            throw Reason.VALUE_COUNT_MISMATCH.of();
+        }
+        return new Row(table.columns().stream().map(column -> newValue(table, column, given(named, values, column))).toList());
+    }
+
+    static Object given(List<String> named, List<Object> values, Column column) {
+        var position = named.indexOf(column.name());
+        return position < 0 ? ValueReader.DEFAULT : values.get(position);
+    }
+
+    @Requirement({ R2_1, R2_7, R2_8 })
+    Object newValue(Table table, Column column, Object given) {
+        var value = Values.conform(column, given == ValueReader.DEFAULT ? defaultOf(table, column) : explicit(column, given));
+        if (value == null && column.mustHaveValue()) {
+            throw Reason.NULL_NOT_ALLOWED.of(column.name());
+        }
+        return value;
+    }
+
+    static Object explicit(Column column, Object given) {
+        if (!column.acceptsGivenNumber()) {
+            throw Reason.AUTOMATIC_NUMBER_GIVEN.of(column.name());
+        }
+        return given;
+    }
+
+    Object defaultOf(Table table, Column column) {
+        if (column.automaticNumbering()) {
+            return this.stored.nextNumber(table, column);
+        }
+        return column.defaultLiteral().map(StatementReader::of).map(ValueReader::value).orElse(null);
+    }
+
+    /// The new values by column name; a value may be [ValueReader#DEFAULT].
+    @Requirement({ R3_2, R3_4, R3_5, R3_6 })
+    public long change(UnitOfWork unit, Name name, Map<String, Object> newValues) {
+        var draft = new Draft(unit);
+        var target = target(draft.visible, name);
+        requireNoCheck(target.table());
+        requireColumns(target, List.copyOf(newValues.keySet()));
+        newValues.forEach((columnName, value) -> requireFitting(target.table().column(columnName).orElseThrow(), value));
+        var rows = draft.rows(target);
+        draft.put(target, rows.stream().map(row -> changed(target.table(), row, newValues)).toList());
+        check(draft, target, CHANGE);
+        draft.keep();
+        return rows.size();
+    }
+
+    /// As Derby, rejects a new value that cannot go into its column also when the table has no row to change.
+    static void requireFitting(Column column, Object value) {
+        if (value != ValueReader.DEFAULT) {
+            Values.conform(column, explicit(column, value));
+        }
+    }
+
+    Row changed(Table table, Row row, Map<String, Object> newValues) {
+        var changed = row;
+        for (var newValue : newValues.entrySet()) {
+            var column = table.column(newValue.getKey()).orElseThrow();
+            changed = changed.with(table.position(column.name()) - 1, newValue(table, column, newValue.getValue()));
+        }
+        return changed;
+    }
+
+    @Requirement({ R4_2, R4_3, R4_4, R4_5 })
+    public long remove(UnitOfWork unit, Name name) {
+        var draft = new Draft(unit);
+        var target = target(draft.visible, name);
+        var count = draft.rows(target).size();
+        remove(draft, target, _ -> true);
+        check(draft, target, REMOVE);
+        draft.keep();
+        return count;
+    }
+
+    void remove(Draft draft, Target target, Predicate<Row> matches) {
+        var rows = draft.rows(target);
+        var removed = rows.stream().filter(matches).toList();
+        if (removed.isEmpty()) {
+            return;
+        }
+        draft.put(target, rows.stream().filter(Predicate.not(matches)).toList());
+        references(draft.visible, target).forEach(reference -> followRemoval(draft, reference, target, removed));
+    }
+
+    void followRemoval(Draft draft, Reference reference, Target parent, List<Row> removed) {
+        var foreignKey = reference.foreignKey();
+        var child = reference.child();
+        var removedKeys = keys(removed, parent.positions(foreignKey.referencedColumns()));
+        var positions = child.positions(foreignKey.columns());
+        Predicate<Row> orphaned = row -> row.key(positions).filter(removedKeys::contains).isPresent();
+        switch (foreignKey.removalRule()) {
+            case CASCADE -> remove(draft, child, orphaned);
+            case SET_NULL -> draft.put(child, draft.rows(child).stream().map(row -> orphaned.test(row) ? detached(child.table(), row, positions) : row).toList());
+            case null, default -> {
+            }
+        }
+    }
+
+    static Row detached(Table table, Row row, List<Integer> positions) {
+        var detached = row;
+        for (var position : positions) {
+            var column = table.columns().get(position);
+            if (column.mustHaveValue()) {
+                throw Reason.NULL_NOT_ALLOWED.of(column.name());
+            }
+            detached = detached.with(position, null);
+        }
+        return detached;
+    }
+
+    @Requirement({ R5_1, R5_2, R5_3 })
+    public long empty(UnitOfWork unit, Name name) {
+        var draft = new Draft(unit);
+        var target = target(draft.visible, name);
+        if (references(draft.visible, target).stream().anyMatch(reference -> !reference.child().is(target))) {
+            throw Reason.TABLE_TO_EMPTY_IS_REFERENCED.of(name.asTyped());
+        }
+        draft.put(target, List.of());
+        draft.keep();
+        return 0;
+    }
+
+    static List<Reference> references(Definitions visible, Target parent) {
+        return visible.schemas().stream().flatMap(schema -> references(schema, parent)).toList();
+    }
+
+    static Stream<Reference> references(Schema schema, Target parent) {
+        return schema.tables().values().stream().flatMap(table -> table.constraints().stream()
+                .filter(constraint -> constraint.pointsTo(parent.schema().name(), parent.table().name()))
+                .map(constraint -> new Reference(new Target(schema, table), constraint)));
+    }
+
+    static Set<List<Object>> keys(List<Row> rows, List<Integer> positions) {
+        return rows.stream().map(row -> row.key(positions)).flatMap(Optional::stream).collect(Collectors.toSet());
+    }
+
+    /// Checks every table the statement touched, and every table that points to one of them.
+    @Requirement({ R2_2, R2_3, R2_4, R2_6 })
+    void check(Draft draft, Target statementTarget, String operation) {
+        for (var target : List.copyOf(draft.touched.values())) {
+            requireDistinctKeys(draft, target);
+            target.table().constraints().stream().filter(Constraint::isForeignKey)
+                    .forEach(foreignKey -> requireReferenced(draft, new Reference(target, foreignKey), statementTarget, operation));
+            references(draft.visible, target)
+                    .forEach(reference -> requireReferenced(draft, reference, statementTarget, operation));
+        }
+    }
+
+    static void requireDistinctKeys(Draft draft, Target target) {
+        var table = target.table();
+        var rows = draft.rows(target);
+        table.keys().forEach(key -> requireDistinct(rows, target.positions(key.columns()), key.name(), table.name()));
+        table.indexes().stream().filter(index -> index.noSharedValues())
+                .forEach(index -> requireDistinct(rows, target.positions(index.columns()), index.name(), table.name()));
+    }
+
+    static void requireDistinct(List<Row> rows, List<Integer> positions, String name, String tableName) {
+        var seen = new HashSet<List<Object>>();
+        var shared = rows.stream().map(row -> row.key(positions)).flatMap(Optional::stream).anyMatch(key -> !seen.add(key));
+        if (shared) {
+            throw Reason.DUPLICATE_KEY.of(name, tableName);
+        }
+    }
+
+    void requireReferenced(Draft draft, Reference reference, Target statementTarget, String operation) {
+        var foreignKey = reference.foreignKey();
+        var parent = target(draft.visible, new Name(foreignKey.referencedSchema(), foreignKey.referencedTable()));
+        var parentKeys = keys(draft.rows(parent), parent.positions(foreignKey.referencedColumns()));
+        var positions = reference.child().positions(foreignKey.columns());
+        var orphan = draft.rows(reference.child()).stream().map(row -> row.key(positions)).flatMap(Optional::stream)
+                .filter(key -> !parentKeys.contains(key)).findFirst();
+        if (orphan.isPresent()) {
+            throw Reason.FOREIGN_KEY_VIOLATED.of(foreignKey.name(), statementTarget.table().name(), operation, keyText(orphan.get()));
+        }
+    }
+
+    static String keyText(List<Object> key) {
+        return key.stream().map(String::valueOf).collect(Collectors.joining(",", "(", ")"));
+    }
+}
