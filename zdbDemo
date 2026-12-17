@@ -1,0 +1,145 @@
+#!/usr/bin/env -S java --source 25 -cp ./zbo/app.jar
+import airhacks.zdb.query.boundary.QueryStatements;
+import airhacks.zdb.query.control.OpenCursors;
+import airhacks.zdb.recovery.boundary.Databases;
+import airhacks.zdb.recovery.control.RunningDatabase;
+import airhacks.zdb.rows.boundary.RowStatements;
+import airhacks.zdb.schema.boundary.SchemaStatements;
+import airhacks.zdb.schema.control.Rejection;
+import airhacks.zdb.transactions.boundary.TransactionStatements;
+import airhacks.zdb.transactions.control.Session;
+
+String name = MethodHandles.lookup().lookupClass().getName();
+String version = "2026-12-17.1";
+
+/// One session of this script on a running database. zdb has no single way in yet,
+/// so the session picks the operation from the first word of the statement.
+record Db(Session session, TransactionStatements transactions, SchemaStatements schema, RowStatements rows, QueryStatements query) {
+
+    static Db on(RunningDatabase running) {
+        var session = new Session(running.work());
+        var cursors = new OpenCursors();
+        return new Db(session, new TransactionStatements(session, running.definitions()), new SchemaStatements(running.definitions()),
+                new RowStatements(running.definitions(), running.storedRows(), cursors),
+                new QueryStatements(session, running.definitions(), running.storedRows(), cursors));
+    }
+
+    /// Runs a statement that defines or changes; the answer is the number of rows, or 0 for a definition.
+    long run(String sql) {
+        return switch (sql.strip().toUpperCase().split("\\s+")[0]) {
+            case "CREATE" -> defined(sql);
+            case "INSERT" -> session.ask(unit -> rows.addRows(unit, sql)).rows();
+            case "UPDATE" -> session.ask(unit -> rows.changeRows(unit, sql)).rows();
+            case "DELETE" -> session.ask(unit -> rows.removeRows(unit, sql)).rows();
+            default -> throw new IllegalArgumentException("no operation for: " + sql);
+        };
+    }
+
+    long defined(String sql) {
+        session.run(unit -> schema.defineTable(unit, sql));
+        return 0;
+    }
+
+    List<List<Object>> ask(String sql, Object... parameters) {
+        return query.askQuestion(sql, parameters).rows();
+    }
+
+    /// The answer of a question as Java records.
+    List<Release> releases(String sql, Object... parameters) {
+        return ask(sql, parameters).stream().map(Release::of).toList();
+    }
+}
+
+/// A row of JAVA_RELEASES. zdb answers INT as Long, DATE as LocalDate and BOOLEAN as Boolean.
+record Release(long version, String codename, LocalDate released, boolean lts) {
+
+    static Release of(List<Object> row) {
+        return new Release((Long) row.get(0), (String) row.get(1), (LocalDate) row.get(2), (Boolean) row.get(3));
+    }
+
+    String insert() {
+        return "INSERT INTO JAVA_RELEASES VALUES (%d, '%s', '%s', %s)".formatted(version, codename, released, lts);
+    }
+
+    @Override
+    public String toString() {
+        return "Java %d (%s), released %s%s".formatted(version, codename, released, lts ? ", LTS" : "");
+    }
+}
+
+static final String ALL = "SELECT VERSION, CODENAME, RELEASED, LTS FROM JAVA_RELEASES ORDER BY VERSION";
+
+static void show(String title, List<?> lines) {
+    IO.println("\n%s\n%s".formatted(title, lines.stream().map(line -> "  " + line).collect(Collectors.joining("\n"))));
+}
+
+static String rejection(Db db, String sql) {
+    try {
+        db.run(sql);
+        return "accepted";
+    } catch (Rejection rejection) {
+        return rejection.toString();
+    }
+}
+
+void main(String... args) throws Exception {
+    IO.println(name + " " + version);
+    var place = Files.createTempDirectory("zdb-demo-").resolve("releases");
+    var databases = new Databases();
+    var started = databases.startDatabase(place);
+    IO.println("database at %s: %s".formatted(place, started.note().text()));
+    var db = Db.on(started.running());
+
+    // Create
+    db.run("""
+            CREATE TABLE JAVA_RELEASES (
+                VERSION INT NOT NULL PRIMARY KEY,
+                CODENAME VARCHAR(20) NOT NULL,
+                RELEASED DATE,
+                LTS BOOLEAN DEFAULT FALSE,
+                CONSTRAINT MODERN CHECK (VERSION >= 8))
+            """);
+    var added = Stream.of(
+            new Release(8, "Spider", LocalDate.of(2014, 3, 18), true),
+            new Release(11, "none", LocalDate.of(2018, 9, 25), true),
+            new Release(17, "none", LocalDate.of(2021, 9, 14), true),
+            new Release(21, "none", LocalDate.of(2023, 9, 19), false),
+            new Release(24, "none", LocalDate.of(2025, 3, 18), false))
+            .mapToLong(release -> db.run(release.insert())).sum();
+    IO.println("\nCreate: %d rows added".formatted(added));
+
+    // Read
+    show("Read: every release", db.releases(ALL));
+    show("Read: LTS releases after a version given as a parameter",
+            db.releases("SELECT VERSION, CODENAME, RELEASED, LTS FROM JAVA_RELEASES WHERE LTS = TRUE AND VERSION > ? ORDER BY VERSION", 8));
+    show("Read: September releases per year", db.ask("""
+            SELECT YEAR(RELEASED), COUNT(*) FROM JAVA_RELEASES WHERE MONTH(RELEASED) = 9
+            GROUP BY YEAR(RELEASED) ORDER BY 1
+            """));
+
+    // Update
+    var changed = db.run("UPDATE JAVA_RELEASES SET LTS = TRUE WHERE VERSION = 21");
+    show("Update: %d row changed".formatted(changed), db.releases(ALL.replace("ORDER", "WHERE VERSION = 21 ORDER")));
+
+    // Delete
+    var removed = db.run("DELETE FROM JAVA_RELEASES WHERE LTS = FALSE");
+    show("Delete: %d row removed".formatted(removed), db.releases(ALL));
+
+    // Rules of the table
+    show("Rejected by the table", List.of(
+            rejection(db, "INSERT INTO JAVA_RELEASES VALUES (17, 'again', '2021-09-14', TRUE)"),
+            rejection(db, "INSERT INTO JAVA_RELEASES VALUES (7, 'Dolphin', '2011-07-28', FALSE)")));
+
+    // Unit of work: undone changes leave no trace
+    db.transactions().chooseConfirmation("AUTOCOMMIT OFF");
+    db.run("DELETE FROM JAVA_RELEASES");
+    var inside = db.ask("SELECT COUNT(*) FROM JAVA_RELEASES");
+    db.transactions().undoWork("ROLLBACK");
+    show("Unit of work: rows inside %s, after the undo".formatted(inside), db.ask("SELECT COUNT(*) FROM JAVA_RELEASES"));
+
+    // Durable: stop, start again, the rows are still there
+    databases.stopDatabase(started.running());
+    var again = databases.startDatabase(place);
+    show("After a stop and a start (%s)".formatted(again.note().text()), Db.on(again.running()).releases(ALL));
+    databases.stopDatabase(again.running());
+}
