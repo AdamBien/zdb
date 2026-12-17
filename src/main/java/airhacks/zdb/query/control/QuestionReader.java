@@ -115,15 +115,15 @@ public class QuestionReader {
         return this.tokens.get(Math.min(this.position + ahead, this.tokens.size() - 1));
     }
 
-    boolean sees(String keyword) {
+    public boolean sees(String keyword) {
         return peek().is(keyword);
     }
 
-    boolean sees(String first, String second) {
+    public boolean sees(String first, String second) {
         return peek().is(first) && peek(1).is(second);
     }
 
-    boolean accept(String... keywords) {
+    public boolean accept(String... keywords) {
         for (var index = 0; index < keywords.length; index++) {
             if (!peek(index).is(keywords[index])) {
                 return false;
@@ -133,7 +133,7 @@ public class QuestionReader {
         return true;
     }
 
-    void expect(String... keywords) {
+    public void expect(String... keywords) {
         for (var keyword : keywords) {
             if (!accept(keyword)) {
                 throw syntax();
@@ -141,7 +141,7 @@ public class QuestionReader {
         }
     }
 
-    void expectEnd() {
+    public void expectEnd() {
         if (peek().type() != Type.END) {
             throw syntax();
         }
@@ -151,7 +151,7 @@ public class QuestionReader {
         return Reason.SYNTAX.of("Encountered \"%s\" at line 1, column %d".formatted(peek().text(), peek().offset() + 1));
     }
 
-    String identifier() {
+    public String identifier() {
         var token = peek();
         if (token.type() != Type.WORD && token.type() != Type.QUOTED) {
             throw syntax();
@@ -166,14 +166,14 @@ public class QuestionReader {
                 || (token.type() == Type.WORD && !NOT_AN_ALIAS.contains(token.text().toUpperCase()));
     }
 
-    String optionalAlias() {
+    public String optionalAlias() {
         if (accept("AS")) {
             return identifier();
         }
         return seesAlias() ? identifier() : null;
     }
 
-    Question question() {
+    public Question question() {
         var question = combination();
         var orders = accept("ORDER", "BY") ? orders() : List.<Order>of();
         var skip = accept("OFFSET") ? rowCount() : null;
@@ -399,7 +399,7 @@ public class QuestionReader {
         return new Derived(question, alias, columnNames);
     }
 
-    List<String> columnNames() {
+    public List<String> columnNames() {
         var names = new ArrayList<String>();
         do {
             names.add(identifier());
@@ -431,7 +431,7 @@ public class QuestionReader {
         return "null".equalsIgnoreCase(value) ? null : value.toUpperCase();
     }
 
-    Expression expression() {
+    public Expression expression() {
         var left = conjunction();
         while (accept("OR")) {
             left = new Or(left, conjunction());

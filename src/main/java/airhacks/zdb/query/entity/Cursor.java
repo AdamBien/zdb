@@ -1,5 +1,6 @@
 package airhacks.zdb.query.entity;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import airhacks.zdb.rows.entity.Row;
@@ -17,12 +18,13 @@ public class Cursor {
     List<Row> stored;
     List<List<Object>> rows;
     int position = BEFORE_FIRST;
+    boolean currentRemoved;
 
     public Cursor(String name, String schema, Table table, List<Row> stored, List<List<Object>> rows) {
         this.name = name;
         this.schema = schema;
         this.table = table;
-        this.stored = stored;
+        this.stored = new ArrayList<>(stored);
         this.rows = rows;
     }
 
@@ -43,6 +45,7 @@ public class Cursor {
         if (this.position < this.rows.size()) {
             this.position++;
         }
+        this.currentRemoved = false;
         return isOnRow() ? Optional.of(this.rows.get(this.position)) : Optional.empty();
     }
 
@@ -52,6 +55,16 @@ public class Cursor {
 
     /// The stored row the cursor is on; empty before the first row and after the last one.
     public Optional<Row> current() {
-        return isOnRow() ? Optional.of(this.stored.get(this.position)) : Optional.empty();
+        return isOnRow() && !this.currentRemoved ? Optional.of(this.stored.get(this.position)) : Optional.empty();
+    }
+
+    /// Follows a change of the stored row the cursor is on.
+    public void currentChangedTo(Row changed) {
+        this.stored.set(this.position, changed);
+    }
+
+    /// After the removal of its stored row the cursor is on no row until it moves.
+    public void currentRemoved() {
+        this.currentRemoved = true;
     }
 }

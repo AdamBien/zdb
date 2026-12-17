@@ -1,5 +1,8 @@
 import static airhacks.zdb.rows.Requirement.Rn.*;
+import airhacks.zdb.query.boundary.QueryStatements;
+import airhacks.zdb.query.control.OpenCursors;
 import airhacks.zdb.rows.Requirement.Rn;
+import airhacks.zdb.rows.control.Outcome;
 import airhacks.zdb.rows.boundary.RowStatements;
 import airhacks.zdb.rows.control.StoredRows;
 import airhacks.zdb.rows.entity.Row;
@@ -18,13 +21,21 @@ static final String NO_VALUE = "23502";
 static final String NO_SUCH_ROW = "23503";
 static final String SHARED_KEY = "23505";
 static final String SYNTAX = "42X01";
+static final String NO_ROW_FOUND = "02000: No row was found for FETCH, UPDATE or DELETE; or the result of a query is an empty table.";
+static final String P_ROWS = "INSERT INTO P VALUES (1, 'a'), (2, 'b'), (3, 'c')";
+static final String OPEN_C = "OPEN C SELECT ID, NAME FROM P FOR UPDATE";
+static final String NO_CURRENT_ROW = "24000";
+static final String NO_SUCH_CURSOR = "42X30";
 
-record Client(Session session, TransactionStatements transactions, SchemaStatements schema, RowStatements rows) {
+record Client(Session session, TransactionStatements transactions, SchemaStatements schema, RowStatements rows,
+        QueryStatements query) {
 
     static Client of(Database database) {
         var session = new Session(database.work());
+        var cursors = new OpenCursors();
         return new Client(session, new TransactionStatements(session, database.definitions()),
-                new SchemaStatements(database.definitions()), new RowStatements(database.definitions(), database.stored()));
+                new SchemaStatements(database.definitions()), new RowStatements(database.definitions(), database.stored(), cursors),
+                new QueryStatements(session, database.definitions(), database.stored(), cursors));
     }
 
     /// The answer of a statement: the number of rows for a statement of `rows`, OK for any other.
@@ -37,12 +48,27 @@ record Client(Session session, TransactionStatements transactions, SchemaStateme
             case "DELETE" -> rows(session.ask(unit -> sql.toUpperCase().contains("CURRENT OF")
                     ? rows.removeCurrentRow(unit, sql) : rows.removeRows(unit, sql)));
             case "TRUNCATE" -> rows(session.ask(unit -> rows.emptyTable(unit, sql)));
+            case "OPEN", "STEP", "CLOSE" -> cursor(words, sql);
             default -> other(words, sql);
         };
     }
 
-    static String rows(long count) {
-        return count + " rows";
+    /// The number of rows, then each note that came with it.
+    static String rows(Outcome outcome) {
+        return Stream.concat(Stream.of(outcome.rows() + " rows"), outcome.notes().stream().map(note -> note.sqlState() + ": " + note.text()))
+                .collect(Collectors.joining(", "));
+    }
+
+    /// A cursor has no SQL of its own here: OPEN name question, STEP name, CLOSE name.
+    String cursor(String[] words, String sql) {
+        switch (words[0]) {
+            case "OPEN" -> query.openCursor(words[1], sql.strip().substring("OPEN ".length() + words[1].length()));
+            case "STEP" -> {
+                return query.stepCursor(words[1]).map(String::valueOf).orElse("no more rows");
+            }
+            default -> query.closeCursor(words[1]);
+        }
+        return OK;
     }
 
     String other(String[] words, String sql) {
@@ -124,7 +150,11 @@ static Step a(String statement) {
 }
 
 static Step a(String statement, int rows) {
-    return new Run("A", statement, rows + " rows");
+    return new Run("A", statement, rows == 0 && !statement.startsWith("TRUNCATE") ? "0 rows, " + NO_ROW_FOUND : rows + " rows");
+}
+
+static Step stepped(String cursor, String row) {
+    return new Run("A", "STEP " + cursor, row);
 }
 
 static Step aRejected(String statement, String sqlState) {
@@ -178,7 +208,7 @@ static String failure(Case c, String subject, Object expected, Object actual) {
 }
 
 static List<Case> cases() {
-    return Stream.of(addRows(), definition(), changeRows(), removeRows(), emptyTable(), answers(), unitOfWork())
+    return Stream.of(addRows(), definition(), changeRows(), removeRows(), emptyTable(), answers(), unitOfWork(), withQuery(), currentRow())
             .flatMap(List::stream).toList();
 }
 
@@ -292,4 +322,54 @@ static List<Case> unitOfWork() {
         new Case(R8_4, a(P), a(OFF), a("INSERT INTO P VALUES (1, 'a')", 1), aRejected("INSERT INTO P VALUES (2, 'b'), (1, 'c')", SHARED_KEY),
             aRejected("INSERT INTO P VALUES (3, 'c'), (4, 'toolong')", "22001"), shows("P", row(1L, "a"))),
         new Case(R8_5, a(P), a("INSERT INTO P VALUES (1, 'a')", 1), a("DROP TABLE P"), a(P), shows("P")));
+}
+
+/// The statements that rely on `query` for a condition, a computed value or the answer of a question.
+static List<Case> withQuery() {
+    return List.of(
+        new Case(R1_5, a(P), a(P_ROWS, 3), a("CREATE TABLE Q (ID INT, NAME VARCHAR(5))"),
+            a("INSERT INTO Q SELECT ID, NAME FROM P WHERE ID > 1", 2), a("INSERT INTO Q (ID) SELECT ID + 10 FROM P WHERE NAME = 'a'", 1),
+            a("INSERT INTO Q SELECT ID, NAME FROM P WHERE ID > 9", 0),
+            shows("Q", row(2L, "b"), row(3L, "c"), row(11L, null))),
+        new Case(R2_5, a("CREATE TABLE H (A INT, CONSTRAINT POSITIVE CHECK (A > 0))"), a("INSERT INTO H VALUES (1), (NULL)", 2),
+            aRejected("INSERT INTO H VALUES (5), (0)", "23513"), aRejected("UPDATE H SET A = A - 1", "23513"),
+            rejection("INSERT INTO H VALUES (-1)", "ERROR 23513: The check constraint 'POSITIVE' was violated while performing an INSERT or UPDATE on table 'APP.H'."),
+            shows("H", row(1L), row((Object) null))),
+        new Case(R3_1, a(P), a(P_ROWS, 3), a("UPDATE P SET NAME = 'x' WHERE ID > 1", 2),
+            a("UPDATE P SET NAME = 'y' WHERE ID IN (SELECT ID FROM P WHERE NAME = 'a')", 1),
+            shows("P", row(1L, "y"), row(2L, "x"), row(3L, "x"))),
+        new Case(R3_3, a("CREATE TABLE Q (A INT, B INT)"), a("INSERT INTO Q VALUES (1, 10), (2, 5 * 4)", 2),
+            a("UPDATE Q SET A = B + A, B = A * 2", 2), shows("Q", row(11L, 2L), row(22L, 4L)),
+            a("UPDATE Q SET B = (SELECT MAX(A) FROM Q) WHERE Q.A < 20", 1), shows("Q", row(11L, 22L), row(22L, 4L)),
+            aRejected("UPDATE Q SET B = 1 / (A - 11)", "22012"), aRejected("UPDATE Q SET B = NOPE + 1", "42X04"),
+            shows("Q", row(11L, 22L), row(22L, 4L))),
+        new Case(R4_1, a(P), a(P_ROWS, 3), a("DELETE FROM P WHERE NAME = 'b' OR ID = 3", 2), shows("P", row(1L, "a")),
+            aRejected("DELETE FROM P WHERE NOPE = 1", "42X04"), shows("P", row(1L, "a"))),
+        new Case(R7_2, a(P), a(P_ROWS, 3), a("UPDATE P SET NAME = 'x' WHERE ID = 9", 0), a("DELETE FROM P WHERE ID = 9", 0),
+            a("UPDATE P SET NAME = 'x' WHERE ID = 1", 1), shows("P", row(1L, "x"), row(2L, "b"), row(3L, "c"))));
+}
+
+/// The statements on the row that a cursor of `query` is on.
+static List<Case> currentRow() {
+    return List.of(
+        new Case(R6_1, a(P), a(P_ROWS, 3), a(OFF), a(OPEN_C), stepped("C", "[1, a]"), a("UPDATE P SET NAME = 'x' WHERE CURRENT OF C", 1),
+            stepped("C", "[2, b]"), a("UPDATE P SET NAME = NAME || '!' WHERE CURRENT OF C", 1),
+            a("UPDATE P SET NAME = NAME || '!' WHERE CURRENT OF C", 1),
+            shows("P", row(1L, "x"), row(2L, "b!!"), row(3L, "c"))),
+        new Case(R6_2, a(P), a(P_ROWS, 3), a(OFF), a(OPEN_C), stepped("C", "[1, a]"), stepped("C", "[2, b]"),
+            a("DELETE FROM P WHERE CURRENT OF C", 1), stepped("C", "[3, c]"), shows("P", row(1L, "a"), row(3L, "c"))),
+        new Case(R6_3, a(P), a(P_ROWS, 3), a(OFF), aRejected("DELETE FROM P WHERE CURRENT OF NOPE", NO_SUCH_CURSOR),
+            a(OPEN_C), aRejected("UPDATE P SET NAME = 'x' WHERE CURRENT OF C", NO_CURRENT_ROW), stepped("C", "[1, a]"),
+            a("DELETE FROM P WHERE CURRENT OF C", 1), aRejected("UPDATE P SET NAME = 'x' WHERE CURRENT OF C", NO_CURRENT_ROW),
+            aRejected("DELETE FROM P WHERE CURRENT OF C", NO_CURRENT_ROW), stepped("C", "[2, b]"), stepped("C", "[3, c]"),
+            stepped("C", "no more rows"), aRejected("DELETE FROM P WHERE CURRENT OF C", NO_CURRENT_ROW), a("CLOSE C"),
+            aRejected("DELETE FROM P WHERE CURRENT OF C", NO_SUCH_CURSOR), shows("P", row(2L, "b"), row(3L, "c"))),
+        new Case(R6_3, a("CREATE TABLE Q (ID INT)"), a("INSERT INTO Q VALUES (1), (1)", 2), a(OFF), a("OPEN E SELECT ID FROM Q FOR UPDATE"),
+            stepped("E", "[1]"), a("DELETE FROM Q WHERE CURRENT OF E", 1), aRejected("DELETE FROM Q WHERE CURRENT OF E", NO_CURRENT_ROW),
+            shows("Q", row(1L))),
+        new Case(R6_4, a(P), a(P_ROWS, 3), a("CREATE TABLE Q (ID INT)"), a(OFF), a(OPEN_C), stepped("C", "[1, a]"),
+            aRejected("UPDATE Q SET ID = 1 WHERE CURRENT OF C", "42X29"), aRejected("DELETE FROM Q WHERE CURRENT OF C", "42X28"),
+            aRejected("UPDATE P SET ID = 2 WHERE CURRENT OF C", SHARED_KEY), aRejected("UPDATE P SET NOPE = 1 WHERE CURRENT OF C", "42X14"),
+            aRejected("UPDATE P SET NAME = 'toolong' WHERE CURRENT OF C", "22001"),
+            shows("P", row(1L, "a"), row(2L, "b"), row(3L, "c"))));
 }

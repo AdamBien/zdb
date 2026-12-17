@@ -9,7 +9,14 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.function.Predicate;
 import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 import java.util.stream.Stream;
+import airhacks.zdb.query.control.Answering;
+import airhacks.zdb.query.control.Expression;
+import airhacks.zdb.query.control.Question;
+import airhacks.zdb.query.control.QuestionReader;
+import airhacks.zdb.query.control.Scope;
+import airhacks.zdb.query.entity.Cursor;
 import airhacks.zdb.rows.Requirement;
 import airhacks.zdb.rows.entity.Row;
 import airhacks.zdb.schema.control.Definitions;
@@ -24,6 +31,7 @@ import airhacks.zdb.transactions.entity.UnitOfWork;
 
 /// Adds, changes and removes rows. A statement first drafts the new rows of every table it touches,
 /// then checks the draft against the definitions, and keeps it only when every check passes.
+/// A stated value is a computed value of `query` or the marker [ValueReader#DEFAULT]; `query` also names the rows of a condition.
 public class Changes {
 
     static final String ADD = "INSERT";
@@ -47,6 +55,12 @@ public class Changes {
         boolean is(Target other) {
             return this.table.id().equals(other.table.id());
         }
+
+        /// The columns of the table as a condition or a computed value names them.
+        Scope scope(String exposedName) {
+            return Scope.of(this.table.columns().stream()
+                    .map(column -> new Scope.Field(exposedName, column.name(), column.kind())).toList(), null);
+        }
     }
 
     record Reference(Target child, Constraint foreignKey) {
@@ -59,10 +73,29 @@ public class Changes {
         Definitions visible;
         Map<String, Target> touched = new LinkedHashMap<>();
         Map<String, List<Row>> changed = new LinkedHashMap<>();
+        Answering answering;
 
         Draft(UnitOfWork unit) {
             this.unit = unit;
             this.visible = Changes.this.definitions.seenBy(unit);
+            this.answering = Answering.of(Changes.this.definitions, Changes.this.stored, unit);
+        }
+
+        /// Rejects a condition or computed value that names what the scope does not hold.
+        void validate(Object stated, Scope scope) {
+            if (stated instanceof Expression expression) {
+                this.answering.calculation().kind(expression, scope);
+            }
+        }
+
+        /// The value of what the statement states for a row; the marker for "the default" stays as it is.
+        Object value(Object stated, Scope scope, List<Object> row) {
+            return stated instanceof Expression expression ? this.answering.calculation().value(expression, scope.with(row))
+                    : stated;
+        }
+
+        boolean holds(Expression condition, Scope scope, Row row) {
+            return this.answering.calculation().holds(condition, scope.with(row.values()));
         }
 
         List<Row> rows(Target target) {
@@ -101,13 +134,6 @@ public class Changes {
         return new Target(schema, table);
     }
 
-    /// A check is a condition, and conditions belong to `query`. Until it exists, a table with a check takes no rows.
-    static void requireNoCheck(Table table) {
-        if (table.constraints().stream().anyMatch(constraint -> !constraint.isForeignKey())) {
-            throw Reason.NOT_IMPLEMENTED.of("rows for table '%s' with a CHECK constraint".formatted(table.name()));
-        }
-    }
-
     static void requireColumns(Target target, List<String> columnNames) {
         var table = target.table();
         var unknown = table.firstUnknownColumn(columnNames);
@@ -121,12 +147,28 @@ public class Changes {
         }
     }
 
+    /// Adds the stated rows; each value is a computed value without a row, or the marker for "the default".
     @Requirement({ R1_1, R1_2, R1_3, R1_4, R1_6, R1_7, R7_1, R7_5, R8_1, R8_4 })
-    public long add(UnitOfWork unit, Name name, List<String> columnNames, List<List<Object>> given) {
+    public Outcome add(UnitOfWork unit, Name name, List<String> columnNames, List<List<Object>> stated) {
         var draft = new Draft(unit);
         var target = target(draft.visible, name);
+        var noRow = Scope.of(List.of(), null);
+        stated.forEach(values -> values.forEach(value -> draft.validate(value, noRow)));
+        var given = stated.stream().map(values -> values.stream().map(value -> draft.value(value, noRow, List.of())).toList())
+                .toList();
+        return Outcome.withoutNote(add(draft, target, columnNames, given));
+    }
+
+    /// Adds every row of the answer that `query` gives for the question.
+    @Requirement(R1_5)
+    public Outcome add(UnitOfWork unit, Name name, List<String> columnNames, Question question) {
+        var draft = new Draft(unit);
+        var target = target(draft.visible, name);
+        return Outcome.of(add(draft, target, columnNames, draft.answering.answer(question).rows()));
+    }
+
+    long add(Draft draft, Target target, List<String> columnNames, List<List<Object>> given) {
         var table = target.table();
-        requireNoCheck(table);
         var named = columnNames.isEmpty() ? table.columns().stream().map(Column::name).toList() : columnNames;
         requireColumns(target, named);
         var added = given.stream().map(values -> newRow(table, named, values)).toList();
@@ -171,46 +213,106 @@ public class Changes {
         return column.defaultLiteral().map(StatementReader::of).map(ValueReader::value).orElse(null);
     }
 
-    /// The new values by column name; a value may be [ValueReader#DEFAULT].
-    @Requirement({ R3_2, R3_4, R3_5, R3_6 })
-    public long change(UnitOfWork unit, Name name, Map<String, Object> newValues) {
+    /// Changes the rows that the condition names; without a condition, every row.
+    /// The new values go by column name; each is a computed value for the row or the marker for "the default".
+    @Requirement({ R3_1, R3_2, R3_3, R3_4, R3_5, R3_6, R7_2 })
+    public Outcome change(UnitOfWork unit, Name name, String exposedName, Map<String, Object> newValues, Expression condition) {
         var draft = new Draft(unit);
         var target = target(draft.visible, name);
-        requireNoCheck(target.table());
-        requireColumns(target, List.copyOf(newValues.keySet()));
-        newValues.forEach((columnName, value) -> requireFitting(target.table().column(columnName).orElseThrow(), value));
+        var scope = target.scope(exposedName);
+        requireNewValues(draft, target, scope, newValues);
+        draft.validate(condition, scope);
         var rows = draft.rows(target);
-        draft.put(target, rows.stream().map(row -> changed(target.table(), row, newValues)).toList());
+        var named = rows.stream().map(row -> draft.holds(condition, scope, row)).toList();
+        draft.put(target, IntStream.range(0, rows.size())
+                .mapToObj(index -> named.get(index) ? changed(draft, target, scope, rows.get(index), newValues) : rows.get(index))
+                .toList());
         check(draft, target, CHANGE);
         draft.keep();
-        return rows.size();
+        return Outcome.of(named.stream().filter(Boolean::booleanValue).count());
     }
 
     /// As Derby, rejects a new value that cannot go into its column also when the table has no row to change.
-    static void requireFitting(Column column, Object value) {
-        if (value != ValueReader.DEFAULT) {
-            Values.conform(column, explicit(column, value));
+    void requireNewValues(Draft draft, Target target, Scope scope, Map<String, Object> newValues) {
+        requireColumns(target, List.copyOf(newValues.keySet()));
+        newValues.values().forEach(value -> draft.validate(value, scope));
+        newValues.forEach((columnName, value) -> requireFitting(target.table().column(columnName).orElseThrow(), value));
+    }
+
+    static void requireFitting(Column column, Object stated) {
+        if (stated == ValueReader.DEFAULT) {
+            return;
+        }
+        explicit(column, stated);
+        if (stated instanceof Expression.Literal(var value)) {
+            Values.conform(column, value);
         }
     }
 
-    Row changed(Table table, Row row, Map<String, Object> newValues) {
+    /// Every new value is computed from the row as it was before the statement.
+    Row changed(Draft draft, Target target, Scope scope, Row row, Map<String, Object> newValues) {
+        var table = target.table();
         var changed = row;
         for (var newValue : newValues.entrySet()) {
             var column = table.column(newValue.getKey()).orElseThrow();
-            changed = changed.with(table.position(column.name()) - 1, newValue(table, column, newValue.getValue()));
+            var value = newValue(table, column, draft.value(newValue.getValue(), scope, row.values()));
+            changed = changed.with(table.position(column.name()) - 1, value);
         }
         return changed;
     }
 
-    @Requirement({ R4_2, R4_3, R4_4, R4_5 })
-    public long remove(UnitOfWork unit, Name name) {
+    /// Removes the rows that the condition names; without a condition, every row.
+    @Requirement({ R4_1, R4_2, R4_3, R4_4, R4_5, R7_2 })
+    public Outcome remove(UnitOfWork unit, Name name, String exposedName, Expression condition) {
         var draft = new Draft(unit);
         var target = target(draft.visible, name);
-        var count = draft.rows(target).size();
-        remove(draft, target, _ -> true);
+        var scope = target.scope(exposedName);
+        draft.validate(condition, scope);
+        var named = draft.rows(target).stream().filter(row -> draft.holds(condition, scope, row)).toList();
+        remove(draft, target, row -> named.stream().anyMatch(candidate -> candidate == row));
         check(draft, target, REMOVE);
         draft.keep();
-        return count;
+        return Outcome.of(named.size());
+    }
+
+    /// The stored row the cursor is on, as the unit of work sees it now.
+    @Requirement(R6_3)
+    Row currentRow(Draft draft, Target target, Cursor cursor) {
+        var current = cursor.current().orElseThrow(Reason.NO_CURRENT_ROW::of);
+        return draft.rows(target).stream().filter(current::equals).findFirst().orElseThrow(Reason.NO_CURRENT_ROW::of);
+    }
+
+    @Requirement({ R6_1, R6_4 })
+    public Outcome changeCurrent(UnitOfWork unit, Name name, Map<String, Object> newValues, Cursor cursor) {
+        var draft = new Draft(unit);
+        var target = target(draft.visible, name);
+        if (!target.table().id().equals(cursor.table().id())) {
+            throw Reason.NOT_TABLE_OF_CURSOR_TO_CHANGE.of(name.asTyped(), cursor.name());
+        }
+        var scope = target.scope(target.table().name());
+        requireNewValues(draft, target, scope, newValues);
+        var current = currentRow(draft, target, cursor);
+        var changed = changed(draft, target, scope, current, newValues);
+        draft.put(target, draft.rows(target).stream().map(row -> row == current ? changed : row).toList());
+        check(draft, target, CHANGE);
+        draft.keep();
+        cursor.currentChangedTo(changed);
+        return Outcome.withoutNote(1);
+    }
+
+    @Requirement({ R6_2, R6_4 })
+    public Outcome removeCurrent(UnitOfWork unit, Name name, Cursor cursor) {
+        var draft = new Draft(unit);
+        var target = target(draft.visible, name);
+        if (!target.table().id().equals(cursor.table().id())) {
+            throw Reason.NOT_TABLE_OF_CURSOR_TO_REMOVE.of(name.asTyped(), cursor.name());
+        }
+        var current = currentRow(draft, target, cursor);
+        remove(draft, target, row -> row == current);
+        check(draft, target, REMOVE);
+        draft.keep();
+        cursor.currentRemoved();
+        return Outcome.withoutNote(1);
     }
 
     void remove(Draft draft, Target target, Predicate<Row> matches) {
@@ -250,7 +352,7 @@ public class Changes {
     }
 
     @Requirement({ R5_1, R5_2, R5_3 })
-    public long empty(UnitOfWork unit, Name name) {
+    public Outcome empty(UnitOfWork unit, Name name) {
         var draft = new Draft(unit);
         var target = target(draft.visible, name);
         if (references(draft.visible, target).stream().anyMatch(reference -> !reference.child().is(target))) {
@@ -258,7 +360,7 @@ public class Changes {
         }
         draft.put(target, List.of());
         draft.keep();
-        return 0;
+        return Outcome.withoutNote(0);
     }
 
     static List<Reference> references(Definitions visible, Target parent) {
@@ -276,14 +378,28 @@ public class Changes {
     }
 
     /// Checks every table the statement touched, and every table that points to one of them.
-    @Requirement({ R2_2, R2_3, R2_4, R2_6 })
+    @Requirement({ R2_2, R2_3, R2_4, R2_5, R2_6 })
     void check(Draft draft, Target statementTarget, String operation) {
         for (var target : List.copyOf(draft.touched.values())) {
             requireDistinctKeys(draft, target);
+            target.table().constraints().stream().filter(constraint -> !constraint.isForeignKey())
+                    .forEach(check -> requireCheck(draft, target, check));
             target.table().constraints().stream().filter(Constraint::isForeignKey)
                     .forEach(foreignKey -> requireReferenced(draft, new Reference(target, foreignKey), statementTarget, operation));
             references(draft.visible, target)
                     .forEach(reference -> requireReferenced(draft, reference, statementTarget, operation));
+        }
+    }
+
+    /// As in Derby, a row violates a check only when the condition of the check is false for it.
+    static void requireCheck(Draft draft, Target target, Constraint check) {
+        var condition = QuestionReader.of(check.check()).wholeExpression();
+        var scope = target.scope(target.table().name());
+        var calculation = draft.answering.calculation();
+        var violated = draft.rows(target).stream().map(row -> calculation.value(condition, scope.with(row.values())))
+                .anyMatch(Boolean.FALSE::equals);
+        if (violated) {
+            throw Reason.CHECK_VIOLATED.of(target.schema().name() + "." + target.table().name(), check.name());
         }
     }
 

@@ -30,9 +30,10 @@ public interface Values {
             case FIXED_LENGTH_TEXT -> fixedLength(column, text(column, value));
             case LIMITED_LENGTH_TEXT -> limitedLength(column, text(column, value));
             case LARGE_TEXT -> text(column, value);
-            case DATE -> parsed(text(column, value), LocalDate::parse);
-            case TIME -> parsed(text(column, value), LocalTime::parse);
-            case TIMESTAMP -> parsed(text(column, value).strip().replace(BLANK, 'T'), LocalDateTime::parse);
+            case DATE -> value instanceof LocalDate ? value : parsed(text(column, value), LocalDate::parse);
+            case TIME -> value instanceof LocalTime ? value : parsed(text(column, value), LocalTime::parse);
+            case TIMESTAMP -> value instanceof LocalDateTime ? value
+                    : parsed(text(column, value).strip().replace(BLANK, 'T'), LocalDateTime::parse);
             case TRUE_FALSE -> trueFalse(column, value);
             case LARGE_BINARY -> throw Reason.NOT_IMPLEMENTED.of("values for " + column.typeName());
         };
@@ -42,6 +43,7 @@ public interface Values {
         return switch (value) {
             case Long whole -> BigDecimal.valueOf(whole);
             case BigDecimal decimal -> decimal;
+            case Double floating -> BigDecimal.valueOf(floating);
             default -> throw incompatible(column, value);
         };
     }
@@ -65,6 +67,10 @@ public interface Values {
             case Long _ -> "INTEGER";
             case BigDecimal _ -> "DECIMAL";
             case Boolean _ -> "BOOLEAN";
+            case Double _ -> "DOUBLE";
+            case LocalDate _ -> "DATE";
+            case LocalTime _ -> "TIME";
+            case LocalDateTime _ -> "TIMESTAMP";
             default -> "CHAR";
         };
         return Reason.INCOMPATIBLE_TYPES.of(column.typeName(), given);

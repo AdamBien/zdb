@@ -79,6 +79,11 @@ public class Rejection extends RuntimeException {
         NAMES_COUNT_DIFFERS("42X32", "The number of columns in the derived column list must match the number of columns in table ''{0}''."),
         NOT_IN_ANSWER("42X78", "Column ''{0}'' is not in the result of the query expression."),
         PARAMETER_IN_SELECT_LIST("42X34", "There is a ? parameter in the select list.  This is not allowed."),
+        CHECK_VIOLATED("23513", "The check constraint ''{1}'' was violated while performing an INSERT or UPDATE on table ''{0}''."),
+        NO_CURRENT_ROW("24000", "Invalid cursor state - no current row."),
+        NOT_TABLE_OF_CURSOR_TO_REMOVE("42X28", "Delete table ''{0}'' is not target of cursor ''{1}''."),
+        NOT_TABLE_OF_CURSOR_TO_CHANGE("42X29", "Update table ''{0}'' is not the target of cursor ''{1}''."),
+        NO_ROW_FOUND("02000", "No row was found for FETCH, UPDATE or DELETE; or the result of a query is an empty table."),
         TEMPORARY_TABLE_SCHEMA("428EK", "The qualifier for a declared global temporary table name must be SESSION.");
 
         String sqlState;

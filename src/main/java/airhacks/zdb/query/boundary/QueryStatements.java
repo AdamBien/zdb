@@ -21,12 +21,18 @@ public class QueryStatements {
     Session session;
     Definitions definitions;
     StoredRows storedRows;
-    OpenCursors cursors = new OpenCursors();
+    OpenCursors cursors;
 
     public QueryStatements(Session session, Definitions definitions, StoredRows storedRows) {
+        this(session, definitions, storedRows, new OpenCursors());
+    }
+
+    /// The open cursors are handed in when the session also changes or removes the row a cursor is on.
+    public QueryStatements(Session session, Definitions definitions, StoredRows storedRows, OpenCursors cursors) {
         this.session = session;
         this.definitions = definitions;
         this.storedRows = storedRows;
+        this.cursors = cursors;
     }
 
     @Requirement({ R1_1, R1_2, R1_3, R1_4, R1_5, R1_6, R1_7, R1_8, R2_1, R2_2, R2_3, R2_4, R2_5, R2_6, R2_7, R2_8, R2_9, R2_10,
