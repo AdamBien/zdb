@@ -11,6 +11,7 @@
 /// - `query` may call `schema`, `rows` and `transactions`.
 /// - `recovery` may call `schema`, `rows` and `transactions`.
 /// - `sessions` may call `schema`, `rows`, `query`, `transactions` and `recovery`.
+/// - `jdbc` may call `recovery`, `sessions` and `schema`.
 ///
 /// ## Stack
 /// - zb · zunit · zcfg · java-conventions · library jar · base package `airhacks.zdb`
