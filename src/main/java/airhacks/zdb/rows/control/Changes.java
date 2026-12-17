@@ -40,11 +40,23 @@ public class Changes {
 
     Definitions definitions;
     StoredRows stored;
+    String currentSchema = Definitions.DEFAULT_SCHEMA;
+    Object[] values = {};
 
     public Changes(Definitions definitions, StoredRows stored) {
         this.definitions = definitions;
         this.stored = stored;
         definitions.checkExistingRowsWith(this::requireFitting);
+    }
+
+    /// From now on an unqualified name in a statement refers to this schema.
+    public void inSchema(String currentSchema) {
+        this.currentSchema = currentSchema;
+    }
+
+    /// The values for the `?` marks of the statement that comes next.
+    public void given(Object... values) {
+        this.values = values;
     }
 
     /// Rejects, as Derby does, a key or constraint that `schema` adds to a table whose rows violate it.
@@ -116,10 +128,13 @@ public class Changes {
         Map<String, List<Row>> changed = new LinkedHashMap<>();
         Answering answering;
 
+        /// The unit of work takes the writer role before it reads a row, so it never changes rows that another writer replaces meanwhile.
         Draft(UnitOfWork unit) {
+            unit.reserveWriterRole();
             this.unit = unit;
             this.visible = Changes.this.definitions.seenBy(unit);
-            this.answering = Answering.of(Changes.this.definitions, Changes.this.stored, unit);
+            this.answering = Answering.of(Changes.this.definitions, Changes.this.stored, unit, Changes.this.values)
+                    .in(Changes.this.currentSchema);
         }
 
         /// Rejects a condition or computed value that names what the scope does not hold.
@@ -156,7 +171,7 @@ public class Changes {
 
     @Requirement({ R7_3, R7_4 })
     Target target(Definitions visible, Name name) {
-        var schemaName = name.schemaOr(Definitions.DEFAULT_SCHEMA);
+        var schemaName = name.schemaOr(this.currentSchema);
         var schema = visible.schema(schemaName);
         if (schema.views().containsKey(name.name())) {
             throw Reason.VIEW_NOT_UPDATABLE.of(name.asTyped());

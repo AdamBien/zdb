@@ -54,6 +54,7 @@ public class Answering {
     UnitOfWork unit;
     Calculation calculation;
     Marked marked;
+    String currentSchema = Definitions.DEFAULT_SCHEMA;
 
     Answering(Definitions definitions, StoredRows storedRows, UnitOfWork unit, List<Object> parameters) {
         this.definitions = definitions.seenBy(unit);
@@ -64,6 +65,22 @@ public class Answering {
 
     public static Answering of(Definitions definitions, StoredRows storedRows, UnitOfWork unit, Object... parameters) {
         return new Answering(definitions, storedRows, unit, Arrays.asList(parameters));
+    }
+
+    /// From now on an unqualified name refers to this schema.
+    public Answering in(String currentSchema) {
+        this.currentSchema = currentSchema;
+        return this;
+    }
+
+    /// Rejects, as Derby does, a statement that got fewer or more values than it has `?` marks.
+    public static void requireValues(int marks, int given) {
+        if (given < marks) {
+            throw Reason.PARAMETER_WITHOUT_VALUE.of();
+        }
+        if (given > marks) {
+            throw Reason.PARAMETER_OUT_OF_RANGE.of(marks + 1, marks);
+        }
     }
 
     public Calculation calculation() {
@@ -84,13 +101,7 @@ public class Answering {
     }
 
     void requireParameters(int expected) {
-        var given = this.calculation.parameters.size();
-        if (given < expected) {
-            throw Reason.PARAMETER_WITHOUT_VALUE.of();
-        }
-        if (given > expected) {
-            throw Reason.PARAMETER_OUT_OF_RANGE.of(expected + 1, expected);
-        }
+        requireValues(expected, this.calculation.parameters.size());
     }
 
     public Answer answer(Question question) {
@@ -492,8 +503,8 @@ public class Answering {
         return Reason.NO_SUCH_RELATION.of(named.schema() == null ? named.name() : named.schema() + "." + named.name());
     }
 
-    static String schemaName(TableSource named) {
-        return named.schema() == null ? Definitions.DEFAULT_SCHEMA : named.schema();
+    String schemaName(TableSource named) {
+        return named.schema() == null ? this.currentSchema : named.schema();
     }
 
     Table table(TableSource named) {

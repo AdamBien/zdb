@@ -1,4 +1,4 @@
-#!/usr/bin/env -S java --source 25 -cp ./zbo/app.jar
+#!/usr/bin/env -S java --source 25 -cp ./zbo/zdb.jar
 import airhacks.zdb.query.boundary.QueryStatements;
 import airhacks.zdb.query.control.OpenCursors;
 import airhacks.zdb.recovery.boundary.Databases;
