@@ -1,0 +1,201 @@
+#!/usr/bin/env -S java --source 25 -cp ./zbo/zdb.jar
+import module java.sql;
+
+String name = MethodHandles.lookup().lookupClass().getName();
+String version = "2026-12-17.2";
+
+static final String CREATE_NOTES = """
+        CREATE TABLE NOTES (
+            ID INT NOT NULL GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+            WRITTEN TIMESTAMP NOT NULL,
+            NOTE VARCHAR(500) NOT NULL)
+        """;
+static final String ADD = "INSERT INTO NOTES (WRITTEN, NOTE) VALUES (?, ?)";
+static final String ALL = "SELECT ID, WRITTEN, NOTE FROM NOTES ORDER BY ID";
+static final String FIND = "SELECT ID, WRITTEN, NOTE FROM NOTES WHERE LOWER(NOTE) LIKE ? ORDER BY ID";
+static final String REMOVE = "DELETE FROM NOTES WHERE ID = ?";
+static final DateTimeFormatter SHOWN = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm");
+
+/// Copied from zcl, https://github.com/AdamBien/zcl — zero-dependency colour logger by Adam Bien, trimmed to the levels this script uses.
+enum Log {
+
+    ERROR(Color.RED, System.err),
+    INFO(Color.GREEN, System.out),
+    SYSTEM(Color.BLUE, System.out),
+    WARNING(Color.YELLOW, System.out),
+    SUCCESS(Color.MAGENTA, System.out),
+    NOTE(Color.CYAN, System.out);
+
+    private PrintStream out;
+
+    enum Color {
+        YELLOW("\033[38;2;181;137;0m"),       // Solarized Yellow #b58900
+        RED("\033[38;2;220;50;47m"),          // Solarized Red #dc322f
+        MAGENTA("\033[38;2;211;54;130m"),     // Solarized Magenta #d33682
+        BLUE("\033[38;2;38;139;210m"),        // Solarized Blue #268bd2
+        CYAN("\033[38;2;42;161;152m"),        // Solarized Cyan #2aa198
+        GREEN("\033[38;2;133;153;0m");
+
+        String code;
+
+        Color(String code) {
+            this.code = code;
+        }
+    }
+
+    private final String value;
+    private final static String RESET = "\u001B[0m";
+
+    private Log(Color color, PrintStream out) {
+        this.value = (color.code + "%s" + RESET);
+        this.out = out;
+    }
+
+    String formatted(String raw) {
+        return this.value.formatted(raw);
+    }
+
+    void out(String message) {
+        var colored = formatted(message);
+        this.out.println(colored);
+    }
+
+    public static void error(String message) {
+        Log.ERROR.out(message);
+    }
+
+    public static void info(String message) {
+        Log.INFO.out(message);
+    }
+
+    public static void system(String message) {
+        Log.SYSTEM.out(message);
+    }
+
+    public static void warning(String message) {
+        Log.WARNING.out(message);
+    }
+
+    public static void success(String message) {
+        Log.SUCCESS.out(message);
+    }
+
+    public static void note(String message) {
+        Log.NOTE.out(message);
+    }
+}
+
+/// A row of NOTES.
+record Note(long id, LocalDateTime written, String text) {
+
+    static Note of(ResultSet row) throws SQLException {
+        return new Note(row.getLong("ID"), row.getObject("WRITTEN", LocalDateTime.class), row.getString("NOTE"));
+    }
+
+    @Override
+    public String toString() {
+        return "%3d  %s  %s".formatted(id, written.format(SHOWN), text);
+    }
+}
+
+/// The notes live at a place on host storage, so they are still there at the next run.
+static Path place() {
+    return Path.of(System.getProperty("user.home"), ".zdbNotes");
+}
+
+/// `create=true` creates the database at the first run; later runs connect to the stored one.
+static Connection connected() throws SQLException {
+    var connection = DriverManager.getConnection("jdbc:zdb:" + place() + ";create=true");
+    try (var tables = connection.getMetaData().getTables(null, "APP", "NOTES", null)) {
+        if (!tables.next()) {
+            run(connection, CREATE_NOTES);
+        }
+    }
+    return connection;
+}
+
+static int run(Connection connection, String sql, Object... values) throws SQLException {
+    try (var statement = prepared(connection, sql, values)) {
+        return statement.executeUpdate();
+    }
+}
+
+static List<Note> notes(Connection connection, String sql, Object... values) throws SQLException {
+    var notes = new ArrayList<Note>();
+    try (var statement = prepared(connection, sql, values); var rows = statement.executeQuery()) {
+        while (rows.next()) {
+            notes.add(Note.of(rows));
+        }
+    }
+    return notes;
+}
+
+static PreparedStatement prepared(Connection connection, String sql, Object... values) throws SQLException {
+    var statement = connection.prepareStatement(sql);
+    for (var mark = 1; mark <= values.length; mark++) {
+        statement.setObject(mark, values[mark - 1]);
+    }
+    return statement;
+}
+
+static void show(List<Note> notes) {
+    if (notes.isEmpty()) {
+        Log.warning("no notes");
+        return;
+    }
+    Log.note(notes.stream().map(Note::toString).collect(Collectors.joining("\n")));
+}
+
+/// A change that touched no row is worth a warning: the note to remove was not there.
+static void changed(int rows, String what) {
+    if (rows == 0) {
+        Log.warning("no note " + what);
+        return;
+    }
+    Log.success("%d note %s".formatted(rows, what));
+}
+
+static long id(String parameter) {
+    try {
+        return Long.parseLong(parameter);
+    } catch (NumberFormatException _) {
+        throw new IllegalArgumentException("remove needs the number of a note, not: " + parameter);
+    }
+}
+
+static void answer(Connection connection, String command, String parameter) throws SQLException {
+    switch (command) {
+        case "add" -> changed(run(connection, ADD, LocalDateTime.now(), parameter), "added");
+        case "list" -> show(notes(connection, ALL));
+        case "find" -> show(notes(connection, FIND, "%" + parameter.toLowerCase() + "%"));
+        case "remove" -> changed(run(connection, REMOVE, id(parameter)), "removed");
+        default -> throw new IllegalArgumentException("unknown command: " + command);
+    }
+}
+
+void main(String... args) throws Exception {
+    Log.system(name + " " + version);
+    if (args.length == 0 || args[0].equals("-help")) {
+        Log.info("""
+                Usage: %s <command>
+                  add <text>    Keep a note
+                  list          Show every note
+                  find <word>   Show the notes that contain the word
+                  remove <id>   Remove a note
+                  -help         Show this help
+                  -version      Show version
+                Notes are kept in %s
+                """.formatted(name, place()));
+        return;
+    }
+    if (args[0].equals("-version")) {
+        return;
+    }
+    var parameter = String.join(" ", List.of(args).subList(1, args.length));
+    try (var connection = connected()) {
+        answer(connection, args[0], parameter);
+    } catch (IllegalArgumentException | SQLException failure) {
+        Log.error(failure.getMessage());
+        System.exit(1);
+    }
+}

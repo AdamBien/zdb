@@ -1,0 +1,201 @@
+#!/usr/bin/env -S java --source 25 -cp ./zbo/zdb.jar
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.SQLException;
+
+String name = MethodHandles.lookup().lookupClass().getName();
+String version = "2026-12-17.2";
+
+static final int ROWS = 2_000;
+static final int CONFIRMED_ROWS = 200;
+static final int SCANS = 200;
+
+/// Copied from zcl, https://github.com/AdamBien/zcl — zero-dependency colour logger by Adam Bien, trimmed to the levels this script uses.
+enum Log {
+
+    SYSTEM(Color.BLUE),
+    INFO(Color.GREEN),
+    WARNING(Color.YELLOW);
+
+    enum Color {
+        YELLOW("\033[38;2;181;137;0m"),
+        BLUE("\033[38;2;38;139;210m"),
+        GREEN("\033[38;2;133;153;0m");
+
+        String code;
+
+        Color(String code) {
+            this.code = code;
+        }
+    }
+
+    static final String RESET = "\u001B[0m";
+    String value;
+
+    Log(Color color) {
+        this.value = color.code + "%s" + RESET;
+    }
+
+    void out(String message) {
+        IO.println(this.value.formatted(message));
+    }
+
+    static void system(String message) {
+        SYSTEM.out(message);
+    }
+
+    static void info(String message) {
+        INFO.out(message);
+    }
+
+    static void warning(String message) {
+        WARNING.out(message);
+    }
+}
+
+/// One measured piece of work: what it does, how many operations it runs, and the work itself.
+record Benchmark(String label, int operations, Work work) {
+
+    interface Work {
+        void on(Connection connection) throws SQLException;
+    }
+
+    /// Operations per second of one run on the given connection.
+    double rate(Connection connection) throws SQLException {
+        var start = System.nanoTime();
+        this.work.on(connection);
+        return this.operations / ((System.nanoTime() - start) / 1e9);
+    }
+}
+
+static final List<Benchmark> BENCHMARKS = List.of(
+        new Benchmark("insert, each confirmed", CONFIRMED_ROWS, connection -> insert(connection, 0, CONFIRMED_ROWS, true)),
+        new Benchmark("insert, one unit of work", ROWS, connection -> insert(connection, CONFIRMED_ROWS, ROWS, false)),
+        new Benchmark("select by key", ROWS, connection -> selectByKey(connection)),
+        new Benchmark("count and sum of all rows", SCANS, connection -> scan(connection)),
+        new Benchmark("update by key, one unit of work", ROWS, connection -> update(connection)),
+        new Benchmark("delete all rows", ROWS + CONFIRMED_ROWS, connection -> deleteAll(connection)));
+
+static void insert(Connection connection, int first, int count, boolean confirmEach) throws SQLException {
+    connection.setAutoCommit(confirmEach);
+    try (var insert = connection.prepareStatement("INSERT INTO BENCH VALUES (?, ?, ?)")) {
+        for (var id = first; id < first + count; id++) {
+            insert.setInt(1, id);
+            insert.setString(2, "note " + id);
+            insert.setInt(3, id % 100);
+            insert.executeUpdate();
+        }
+    }
+    confirm(connection);
+}
+
+static void selectByKey(Connection connection) throws SQLException {
+    try (var select = connection.prepareStatement("SELECT NOTE FROM BENCH WHERE ID = ?")) {
+        for (var id = 0; id < ROWS; id++) {
+            select.setInt(1, id);
+            try (var rows = select.executeQuery()) {
+                requireRow(rows.next(), id);
+            }
+        }
+    }
+}
+
+static void scan(Connection connection) throws SQLException {
+    try (var statement = connection.createStatement()) {
+        for (var run = 0; run < SCANS; run++) {
+            try (var rows = statement.executeQuery("SELECT COUNT(*), SUM(AMOUNT) FROM BENCH")) {
+                requireRow(rows.next(), run);
+            }
+        }
+    }
+}
+
+static void update(Connection connection) throws SQLException {
+    connection.setAutoCommit(false);
+    try (var update = connection.prepareStatement("UPDATE BENCH SET AMOUNT = AMOUNT + 1 WHERE ID = ?")) {
+        for (var id = 0; id < ROWS; id++) {
+            update.setInt(1, id);
+            update.executeUpdate();
+        }
+    }
+    confirm(connection);
+}
+
+static void deleteAll(Connection connection) throws SQLException {
+    try (var statement = connection.createStatement()) {
+        statement.executeUpdate("DELETE FROM BENCH");
+    }
+    confirm(connection);
+}
+
+static void confirm(Connection connection) throws SQLException {
+    if (!connection.getAutoCommit()) {
+        connection.commit();
+    }
+    connection.setAutoCommit(true);
+}
+
+static void requireRow(boolean found, int key) {
+    if (!found) {
+        throw new IllegalStateException("no row for " + key);
+    }
+}
+
+/// The size of everything zdb keeps at the place, in bytes.
+static long storedBytes(Path place) {
+    try (var files = Files.walk(place)) {
+        return files.filter(Files::isRegularFile).mapToLong(file -> file.toFile().length()).sum();
+    } catch (IOException e) {
+        throw new UncheckedIOException(e);
+    }
+}
+
+static String readable(long bytes) {
+    return bytes < 1024 * 1024 ? "%,d KB".formatted(bytes / 1024) : "%,.1f MB".formatted(bytes / (1024.0 * 1024));
+}
+
+/// Runs every benchmark once on a fresh database at the place; the storage size after each, in benchmark order.
+static List<Long> sizes(Path place, List<Double> rates) throws SQLException {
+    var sizes = new ArrayList<Long>();
+    try (var connection = DriverManager.getConnection("jdbc:zdb:" + place + ";create=true")) {
+        try (var statement = connection.createStatement()) {
+            statement.executeUpdate("CREATE TABLE BENCH (ID INT NOT NULL PRIMARY KEY, NOTE VARCHAR(200), AMOUNT INT)");
+        }
+        for (var benchmark : BENCHMARKS) {
+            rates.add(benchmark.rate(connection));
+            sizes.add(storedBytes(place));
+        }
+    }
+    return sizes;
+}
+
+/// Runs every benchmark once on a fresh database at the address; the rates in benchmark order.
+static List<Double> rates(String address) throws SQLException {
+    var rates = new ArrayList<Double>();
+    try (var connection = DriverManager.getConnection(address + ";create=true")) {
+        try (var statement = connection.createStatement()) {
+            statement.executeUpdate("CREATE TABLE BENCH (ID INT NOT NULL PRIMARY KEY, NOTE VARCHAR(200), AMOUNT INT)");
+        }
+        for (var benchmark : BENCHMARKS) {
+            rates.add(benchmark.rate(connection));
+        }
+    }
+    return rates;
+}
+
+static String line(Benchmark benchmark, double memory, double persistent, long stored) {
+    return "%-32s %,12.0f %,12.0f %12s".formatted(benchmark.label(), memory, persistent, readable(stored));
+}
+
+void main() throws Exception {
+    IO.println(name + " " + version);
+    rates("jdbc:zdb:memory:warmup");
+    var memory = rates("jdbc:zdb:memory:bench");
+    var persistent = new ArrayList<Double>();
+    var stored = sizes(Files.createTempDirectory("zdb-bench-").resolve("data"), persistent);
+    Log.system("%-32s %12s %12s %12s".formatted("operations per second", "in-memory", "persistent", "stored"));
+    IntStream.range(0, BENCHMARKS.size())
+            .mapToObj(index -> line(BENCHMARKS.get(index), memory.get(index), persistent.get(index), stored.get(index)))
+            .forEach(Log::info);
+    Log.warning("%,d rows, one run each after a warm-up; stored = size of the persistent storage after the step".formatted(ROWS + CONFIRMED_ROWS));
+}

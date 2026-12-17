@@ -8,6 +8,8 @@ The vision: an agent stores and recalls what it knows with nothing but the SQL i
 
 zdb is built from specs. [Apache Derby](https://db.apache.org/derby/) is the reference for behavior: for every supported statement, zdb returns the result Derby's tests record or expect. Derby's ideas and code are reused where they fit a spec.
 
+zdb was created live during the [airhacks.live](https://airhacks.live) workshop [LLM-Assisted Legacy System Migration to Modern Java](https://workshops.adam-bien.com/llm-assisted-legacy-system-migration-to-modern-java.htm) on Thursday, December 17th, 2026.
+
 ## SQL subset
 
 The subset follows Derby: SQL:1999 and later standards where Derby supports them, and Derby's own useful features such as indexes. A statement Derby supports and its tests answer is kept; it is dropped only where it makes building zdb more complex than its use justifies. Conforming to a whole standard is not a goal: what Derby does not support, zdb does not support.
