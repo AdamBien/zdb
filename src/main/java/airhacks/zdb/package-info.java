@@ -6,7 +6,8 @@
 ///
 /// ## Components
 /// - `schema` may call `transactions`; never the reverse.
+/// - `transactions` may call `recovery`.
 ///
 /// ## Stack
-/// - zb · zunit · java-conventions · library jar · base package `airhacks.zdb`
+/// - zb · zunit · zcfg · java-conventions · library jar · base package `airhacks.zdb`
 package airhacks.zdb;
