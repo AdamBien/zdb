@@ -109,8 +109,8 @@ public @interface Requirement {
         R9_1("R9.1", "When the application declares a temporary table, the BC shall keep the definition for the session of the application."),
         /// When the session of the application ends, the BC shall remove every temporary table of that session.
         R9_2("R9.2", "When the session of the application ends, the BC shall remove every temporary table of that session."),
-        /// The BC shall offer the built-in tables of Derby for schemas, tables, columns, keys and constraints, checks, foreign keys, views, sequences, synonyms, dependencies and statistics.
-        R10_1("R10.1", "The BC shall offer the built-in tables of Derby for schemas, tables, columns, keys and constraints, checks, foreign keys, views, sequences, synonyms, dependencies and statistics."),
+        /// The BC shall offer the built-in tables of Derby for schemas, tables, columns, indexes, keys and constraints, checks, foreign keys, views, sequences, synonyms, dependencies and statistics.
+        R10_1("R10.1", "The BC shall offer the built-in tables of Derby for schemas, tables, columns, indexes, keys and constraints, checks, foreign keys, views, sequences, synonyms, dependencies and statistics."),
         /// The BC shall give each built-in table the name and the columns that it has in Derby.
         R10_2("R10.2", "The BC shall give each built-in table the name and the columns that it has in Derby."),
         /// While a definition exists, the BC shall show it in the built-in tables with the rows that Derby gives for the same definition.

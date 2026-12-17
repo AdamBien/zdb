@@ -28,6 +28,10 @@ public record Table(String id, String name, List<Column> columns, List<Key> keys
         return this.columns.stream().filter(column -> column.name().equals(columnName)).findFirst();
     }
 
+    public int position(String columnName) {
+        return this.columns.stream().map(Column::name).toList().indexOf(columnName) + 1;
+    }
+
     public Optional<String> firstUnknownColumn(List<String> columnNames) {
         return columnNames.stream().filter(columnName -> column(columnName).isEmpty()).findFirst();
     }

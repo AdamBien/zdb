@@ -129,6 +129,8 @@ static Map<String, List<String>> derby() {
     tables.put("SYSTABLES", List.of("TABLEID", "TABLENAME", "TABLETYPE", "SCHEMAID", "LOCKGRANULARITY"));
     tables.put("SYSCOLUMNS", List.of("REFERENCEID", "COLUMNNAME", "COLUMNNUMBER", "COLUMNDATATYPE", "COLUMNDEFAULT",
             "COLUMNDEFAULTID", "AUTOINCREMENTVALUE", "AUTOINCREMENTSTART", "AUTOINCREMENTINC", "AUTOINCREMENTCYCLE"));
+    tables.put("SYSCONGLOMERATES", List.of("SCHEMAID", "TABLEID", "CONGLOMERATENUMBER", "CONGLOMERATENAME", "ISINDEX",
+            "DESCRIPTOR", "ISCONSTRAINT", "CONGLOMERATEID"));
     tables.put("SYSCONSTRAINTS", List.of("CONSTRAINTID", "TABLEID", "CONSTRAINTNAME", "TYPE", "SCHEMAID", "STATE",
             "REFERENCECOUNT"));
     tables.put("SYSKEYS", List.of("CONSTRAINTID", "CONGLOMERATEID"));
@@ -144,7 +146,7 @@ static Map<String, List<String>> derby() {
             "COLCOUNT", "STATISTICS"));
     return tables;
 }
-static final List<String> NOT_OFFERED = List.of("SYSCONGLOMERATES", "SYSTRIGGERS", "SYSSTATEMENTS", "SYSFILES",
+static final List<String> NOT_OFFERED = List.of("SYSTRIGGERS", "SYSSTATEMENTS", "SYSFILES",
         "SYSROLES", "SYSTABLEPERMS", "SYSCOLPERMS", "SYSROUTINEPERMS", "SYSPERMS", "SYSUSERS", "SYSDUMMY1");
 
 static Object columnsPerTable(Fixture fixture) {
@@ -157,6 +159,14 @@ static Object builtInRows(Fixture fixture) {
     return BuiltInTables.rows(fixture.definitions(), "SYSTABLES").stream()
             .filter(row -> "S".equals(row.get(2)))
             .map(row -> row.get(1))
+            .toList();
+}
+
+static Object indexes(Fixture fixture) {
+    return fixture.values("SYSCONGLOMERATES", "CONGLOMERATENAME", "ISINDEX", "DESCRIPTOR", "ISCONSTRAINT").stream()
+            .map(row -> (List<?>) row)
+            .filter(row -> Boolean.TRUE.equals(row.get(1)))
+            .map(row -> List.of(row.get(0), row.get(2), row.get(3)))
             .toList();
 }
 
@@ -180,20 +190,24 @@ static List<Case> cases() {
         new Case(R10_2, List.of(), List.of(),
             List.of(check("columns of the built-in tables", fixture -> columnsPerTable(fixture), DERBY))),
         new Case(R10_3, List.of(),
-            List.of(ok("CREATE TABLE T (A INT NOT NULL PRIMARY KEY, B VARCHAR(10))")),
+            List.of(ok("CREATE TABLE T (A INT NOT NULL PRIMARY KEY, B VARCHAR(10))"), ok("CREATE INDEX I ON T (B, A)")),
             List.of(
                 shows("SYSTABLES", List.of(List.of("T", "T", "R")), "TABLENAME", "TABLETYPE", "LOCKGRANULARITY"),
                 shows("SYSCOLUMNS", List.of(List.of("A", 1, "INTEGER NOT NULL"), List.of("B", 2, "VARCHAR(10)")),
                     "COLUMNNAME", "COLUMNNUMBER", "COLUMNDATATYPE"),
                 shows("SYSCONSTRAINTS", List.of(List.of("P", "E", 0)), "TYPE", "STATE", "REFERENCECOUNT"),
-                check("number of key rows", fixture -> fixture.values("SYSKEYS", "CONSTRAINTID").size(), 1))),
+                check("number of key rows", fixture -> fixture.values("SYSKEYS", "CONSTRAINTID").size(), 1),
+                check("indexes", fixture -> indexes(fixture), List.of(
+                    List.of("I", "BTREE (2, 1)", false),
+                    List.of("SQL000000000000000001", "UNIQUE BTREE (1)", true))))),
         new Case(R10_4, List.of("CREATE TABLE T (A INT NOT NULL PRIMARY KEY, B VARCHAR(10))"),
             List.of(ok("DROP TABLE T")),
             List.of(
                 shows("SYSTABLES", List.of(), "TABLENAME"),
                 shows("SYSCOLUMNS", List.of(), "COLUMNNAME"),
                 shows("SYSCONSTRAINTS", List.of(), "TYPE"),
-                shows("SYSKEYS", List.of(), "CONSTRAINTID"))),
+                shows("SYSKEYS", List.of(), "CONSTRAINTID"),
+                check("indexes", fixture -> indexes(fixture), List.of()))),
         new Case(R10_5, List.of(), List.of(),
             List.of(
                 check("built-in tables in SYSTABLES", fixture -> builtInRows(fixture), List.copyOf(DERBY.keySet())),

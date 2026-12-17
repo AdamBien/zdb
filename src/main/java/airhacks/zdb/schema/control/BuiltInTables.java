@@ -3,6 +3,7 @@ package airhacks.zdb.schema.control;
 import java.util.Arrays;
 import java.util.List;
 import java.util.function.Function;
+import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
 import airhacks.zdb.schema.control.Rejection.Reason;
@@ -24,6 +25,8 @@ public interface BuiltInTables {
         SYSTABLES("TABLEID", "TABLENAME", "TABLETYPE", "SCHEMAID", "LOCKGRANULARITY"),
         SYSCOLUMNS("REFERENCEID", "COLUMNNAME", "COLUMNNUMBER", "COLUMNDATATYPE", "COLUMNDEFAULT", "COLUMNDEFAULTID",
                 "AUTOINCREMENTVALUE", "AUTOINCREMENTSTART", "AUTOINCREMENTINC", "AUTOINCREMENTCYCLE"),
+        SYSCONGLOMERATES("SCHEMAID", "TABLEID", "CONGLOMERATENUMBER", "CONGLOMERATENAME", "ISINDEX", "DESCRIPTOR",
+                "ISCONSTRAINT", "CONGLOMERATEID"),
         SYSCONSTRAINTS("CONSTRAINTID", "TABLEID", "CONSTRAINTNAME", "TYPE", "SCHEMAID", "STATE", "REFERENCECOUNT"),
         SYSKEYS("CONSTRAINTID", "CONGLOMERATEID"),
         SYSFOREIGNKEYS("CONSTRAINTID", "CONGLOMERATEID", "KEYCONSTRAINTID", "DELETERULE", "UPDATERULE"),
@@ -75,6 +78,7 @@ public interface BuiltInTables {
             case SYSSCHEMAS -> schemas.stream().map(BuiltInTables::schemaRow).toList();
             case SYSTABLES -> perSchema(schemas, BuiltInTables::tableRows);
             case SYSCOLUMNS -> perTable(schemas, BuiltInTables::columnRows);
+            case SYSCONGLOMERATES -> numbered(perSchema(schemas, BuiltInTables::conglomerateRows));
             case SYSCONSTRAINTS -> perSchema(schemas, schema -> constraintRows(definitions, schema));
             case SYSKEYS -> perTable(schemas, BuiltInTables::keyRows);
             case SYSFOREIGNKEYS -> perTable(schemas, table -> foreignKeyRows(definitions, table));
@@ -123,6 +127,32 @@ public interface BuiltInTables {
         var step = column.automaticNumbering() ? Long.valueOf(1) : null;
         return row(table.id(), column.name(), index + 1, column.dataType(), column.defaultValue(), null, step, step,
                 step, false);
+    }
+
+    /// One row for the rows of each table, one for each index, and one for the index behind each key and foreign key.
+    static Stream<List<Object>> conglomerateRows(Schema schema) {
+        return schema.tables().values().stream().flatMap(table -> Stream.of(
+                Stream.of(row(schema.id(), table.id(), null, table.id(), false, null, false, table.id())),
+                table.indexes().stream().map(index -> row(schema.id(), table.id(), null, index.name(), true,
+                        descriptor(table, index.columns(), index.noSharedValues()), false, index.id())),
+                table.keys().stream().map(key -> row(schema.id(), table.id(), null, key.name(), true,
+                        descriptor(table, key.columns(), true), true, key.id())),
+                table.constraints().stream().filter(Constraint::isForeignKey)
+                        .map(constraint -> row(schema.id(), table.id(), null, constraint.name(), true,
+                                descriptor(table, constraint.columns(), false), true, constraint.id())))
+                .flatMap(Function.identity()));
+    }
+
+    static String descriptor(Table table, List<String> columnNames, boolean noSharedValues) {
+        var positions = columnNames.stream()
+                .map(name -> String.valueOf(table.position(name)))
+                .collect(Collectors.joining(", "));
+        return "%sBTREE (%s)".formatted(noSharedValues ? "UNIQUE " : "", positions);
+    }
+
+    static List<List<Object>> numbered(List<List<Object>> rows) {
+        IntStream.range(0, rows.size()).forEach(index -> rows.get(index).set(2, (long) index + 1));
+        return rows;
     }
 
     static Stream<List<Object>> constraintRows(Definitions definitions, Schema schema) {

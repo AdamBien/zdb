@@ -88,7 +88,7 @@
 /// - R9.2 — When the session of the application ends, the BC shall remove every temporary table of that session.
 ///
 /// ### R10: Answer what exists
-/// - R10.1 — The BC shall offer the built-in tables of Derby for schemas, tables, columns, keys and constraints, checks, foreign keys, views, sequences, synonyms, dependencies and statistics.
+/// - R10.1 — The BC shall offer the built-in tables of Derby for schemas, tables, columns, indexes, keys and constraints, checks, foreign keys, views, sequences, synonyms, dependencies and statistics.
 /// - R10.2 — The BC shall give each built-in table the name and the columns that it has in Derby.
 /// - R10.3 — While a definition exists, the BC shall show it in the built-in tables with the rows that Derby gives for the same definition.
 /// - R10.4 — When the application removes a definition, the BC shall remove its rows from the built-in tables.
