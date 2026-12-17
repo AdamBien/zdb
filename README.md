@@ -2,13 +2,15 @@
 
 A relational database that runs inside a Java application: one jar, no dependencies, no server. The application defines, changes and queries its data in a SQL subset, in isolated all-or-nothing units of work whose confirmed changes survive a crash.
 
-The vision: an agent stores and recalls what it knows with nothing but the SQL it already knows. The SQL subset is standard SQL without zdb-specific syntax, so an agent reads the schema from the built-in tables and writes its queries on the fly.
+The vision: an agent stores and recalls what it knows with nothing but the SQL it already knows. The SQL subset is SQL as Derby supports it, without zdb-specific syntax, so an agent reads the schema from the built-in tables and writes its queries on the fly.
 
-zdb is built from specs. [Apache Derby](https://db.apache.org/derby/) is the reference for behavior: for every supported statement, zdb returns the result recorded in Derby's test outputs. Derby's ideas and code are reused where they fit a spec.
+zdb is built from specs. [Apache Derby](https://db.apache.org/derby/) is the reference for behavior: for every supported statement, zdb returns the result Derby's tests record or expect. Derby's ideas and code are reused where they fit a spec.
 
 ## SQL subset
 
-A statement belongs to the subset if it is SQL:1999 or a later SQL standard, Derby's recorded test outputs hold its answer, and nothing under [Out of scope](#out-of-scope) excludes it. Conforming to a whole standard is not a goal: what Derby does not support, zdb does not support. The supported statements are not listed yet.
+The subset follows Derby: SQL:1999 and later standards where Derby supports them, and Derby's own useful features such as indexes. A statement Derby supports and its tests answer is kept; it is dropped only where it makes building zdb more complex than its use justifies. Conforming to a whole standard is not a goal: what Derby does not support, zdb does not support.
+
+The reference is all of Derby's tests: its recorded outputs and the results its test classes expect. The supported statements are not listed yet.
 
 ## Example uses
 
@@ -26,7 +28,7 @@ Each capability is one business component ([BCE](https://bce.design)) with its s
 
 | Capability | Promise |
 |---|---|
-| `schema` | defines tables, keys, constraints and views; answers what exists through built-in tables |
+| `schema` | defines tables, keys, constraints, indexes and views; answers what exists through built-in tables |
 | `rows` | adds, changes and removes rows; keeps every row in line with its table's definition |
 | `query` | answers a question in the SQL subset with the rows Derby gives for that statement |
 | `transactions` | applies all changes of a unit of work or none; hides unfinished changes from other units of work |
@@ -47,16 +49,16 @@ An arrow reads "relies on".
 ## Invariants
 
 - Every request is a statement in the SQL subset.
-- Every statement in the subset is SQL:1999 or a later SQL standard, and supported by Derby; zdb adds no syntax of its own.
+- Every statement in the subset is one Derby supports; zdb adds no syntax of its own.
 - No row violates a constraint its table defines.
 - A confirmed change survives a crash; an unconfirmed one leaves no trace.
 - Defining, changing or removing a table or view belongs to its unit of work and is undone with it.
 
 ## Out of scope
 
-- Standard SQL that Derby does not support: conforming to a whole standard is not a goal.
-- SQL without a recorded Derby answer: there is nothing to check zdb's answer against.
-- SQL that belongs to no SQL standard, even where Derby supports it: an agent could not write it from what it already knows.
+- SQL that Derby does not support, standard or not: conforming to a whole standard is not a goal.
+- SQL that none of Derby's tests answers: there is nothing to check zdb's answer against.
+- A Derby feature whose cost in building zdb outweighs its use: zdb stays small.
 - Stored logic: procedures, functions and triggers are not supported; logic stays in the application.
 - Remote access: the only client is the application in whose process zdb runs.
 - Users and permissions: whoever runs the application may do everything.
