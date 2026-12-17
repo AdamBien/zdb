@@ -1,0 +1,12 @@
+/// # zdb
+/// > Keep an application's relational data inside the application itself, defined, changed and queried in a small SQL subset, in isolated all-or-nothing units of work whose confirmed changes survive a crash.
+///
+/// ## Vision
+/// - An agent stores and recalls what it knows with nothing but the SQL it already knows.
+///
+/// ## Components
+/// - `schema` may call `transactions`; never the reverse.
+///
+/// ## Stack
+/// - zb · zunit · java-conventions · library jar · base package `airhacks.zdb`
+package airhacks.zdb;
