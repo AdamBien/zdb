@@ -1,4 +1,6 @@
 import static airhacks.zdb.transactions.Requirement.Rn.*;
+import airhacks.zdb.query.boundary.QueryStatements;
+import airhacks.zdb.rows.control.StoredRows;
 import airhacks.zdb.schema.boundary.SchemaStatements;
 import airhacks.zdb.schema.control.BuiltInTables;
 import airhacks.zdb.schema.control.Definitions;
@@ -22,11 +24,12 @@ static final String NOT_SUPPORTED = "0A000";
 static final String SYNTAX = "42X01";
 static final Duration STILL_WAITING = Duration.ofMillis(300);
 
-record Client(Session session, TransactionStatements transactions, SchemaStatements schema) {
+record Client(Session session, TransactionStatements transactions, SchemaStatements schema, QueryStatements query) {
 
     static Client of(Database database) {
         var session = new Session(database.work());
-        return new Client(session, new TransactionStatements(session, database.definitions()), new SchemaStatements(database.definitions()));
+        return new Client(session, new TransactionStatements(session, database.definitions()), new SchemaStatements(database.definitions()),
+                new QueryStatements(session, database.definitions(), new StoredRows()));
     }
 
     void run(String sql) {
@@ -42,6 +45,7 @@ record Client(Session session, TransactionStatements transactions, SchemaStateme
             case "CREATE" -> session.run(unit -> schema.defineTable(unit, sql));
             case "DROP" -> session.run(unit -> schema.removeTable(unit, sql));
             case "END" -> session.end();
+            case "SELECT" -> query.askQuestion(sql);
             default -> throw new IllegalArgumentException("no operation for: " + sql);
         }
     }
@@ -344,6 +348,8 @@ static List<Case> lockTable() {
     return List.of(
         new Case(R8_1, a(T), a(OFF), a("LOCK TABLE T IN EXCLUSIVE MODE"), writer("A", true), bWaits(U), a("COMMIT"), bEnds(OK)),
         new Case(R8_2, a(T), a(OFF), a("LOCK TABLE T IN SHARE MODE"), writer("A", false), b(U), sees("A", "T", "U")),
+        new Case(R8_3, a(T), a(OFF), a("SELECT A FROM T"), writer("A", false), a("SELECT A FROM T FOR UPDATE"), writer("A", true),
+            bWaits(U), a("COMMIT"), bEnds(OK)),
         new Case(R8_4, a(OFF), aRejected("LOCK TABLE NOPE IN EXCLUSIVE MODE", "42X05"), writer("A", false),
             aRejected("LOCK TABLE NOPE IN SHARE MODE", "42X05"), aRejected("LOCK TABLE NOPE.T IN SHARE MODE", "42Y07"),
             a(T), a("LOCK TABLE APP.T IN EXCLUSIVE MODE")));
