@@ -3,6 +3,7 @@ package airhacks.zdb.rows.control;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.Collectors;
 import airhacks.zdb.rows.entity.Row;
 import airhacks.zdb.schema.entity.Column;
 import airhacks.zdb.schema.entity.Table;
@@ -44,6 +45,32 @@ public class StoredRows {
     void publish() {
         this.confirmed = this.current;
         this.writer = null;
+    }
+
+    /// The rows of every table that the unit of work changed and has not finished, by table id.
+    public Map<String, List<Row>> changedBy(UnitOfWork unit) {
+        if (unit == null || this.writer != unit) {
+            return Map.of();
+        }
+        var earlier = this.confirmed;
+        return this.current.entrySet().stream().filter(entry -> entry.getValue() != earlier.get(entry.getKey()))
+                .collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue));
+    }
+
+    /// The confirmed rows of every table, by table id.
+    public Map<String, List<Row>> confirmed() {
+        return this.confirmed;
+    }
+
+    public synchronized Map<String, Long> lastNumbers() {
+        return Map.copyOf(this.lastNumbers);
+    }
+
+    /// Puts back the rows and the automatic numbers that an earlier run of the application confirmed.
+    public synchronized void restore(Map<String, List<Row>> rows, Map<String, Long> numbers) {
+        this.confirmed = Map.copyOf(rows);
+        this.current = this.confirmed;
+        this.lastNumbers = new HashMap<>(numbers);
     }
 
     /// As in Derby, an undone unit of work does not give its automatic numbers back.

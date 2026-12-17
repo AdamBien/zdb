@@ -10,6 +10,8 @@ import airhacks.zcfg.ZCfg;
 import airhacks.zdb.transactions.Requirement;
 import airhacks.zdb.transactions.control.Rejection.Reason;
 import airhacks.zdb.transactions.entity.UnitOfWork;
+import java.util.function.Supplier;
+import airhacks.zdb.recovery.control.Journal;
 
 /// The open units of work of one database and the writer role that one of them holds at a time.
 public class RunningWork {
@@ -22,6 +24,9 @@ public class RunningWork {
     UnitOfWork writer;
     Set<UnitOfWork> open = new LinkedHashSet<>();
     long started;
+    Journal journal = _ -> {};
+    Object confirmation = new Object();
+    volatile boolean stopped;
 
     public RunningWork() {
         this(DEFAULT_WAIT_LIMIT);
@@ -52,7 +57,45 @@ public class RunningWork {
         return this.waitLimit;
     }
 
+    /// From now on every unit of work hands its changes to the journal before it is confirmed.
+    public void keepChangesIn(Journal journal) {
+        this.journal = journal;
+    }
+
+    /// Confirms the unit of work: `recovery` keeps its changes first, and a failure there leaves the unit of work open.
+    @Requirement({ R3_2, R3_4, R3_5 })
+    public void confirm(UnitOfWork unit) {
+        synchronized (this.confirmation) {
+            this.journal.keep(unit);
+            unit.finish();
+        }
+    }
+
+    /// Reads a state that no confirmation changes meanwhile.
+    public <T> T betweenConfirmations(Supplier<T> reading) {
+        synchronized (this.confirmation) {
+            return reading.get();
+        }
+    }
+
+    /// Undoes every unfinished unit of work; from then on a statement is rejected as Derby rejects one on an ended connection.
+    public void stop() {
+        this.stopped = true;
+        open().forEach(UnitOfWork::undo);
+    }
+
+    public boolean isStopped() {
+        return this.stopped;
+    }
+
+    public void requireRunning() {
+        if (this.stopped) {
+            throw Reason.NO_CONNECTION.of();
+        }
+    }
+
     public synchronized UnitOfWork start() {
+        requireRunning();
         var unit = new UnitOfWork(++this.started, this::reserveWriterRole);
         this.open.add(unit);
         unit.onEnd(() -> ended(unit));

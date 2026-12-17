@@ -19,6 +19,13 @@ public class Schema {
         this.name = name;
     }
 
+    /// A schema that an earlier run of the application stored, under the id it had.
+    public static Schema restored(String id, String name) {
+        var schema = new Schema(name);
+        schema.id = id;
+        return schema;
+    }
+
     public Schema copy() {
         var copy = new Schema(this.name);
         copy.id = this.id;

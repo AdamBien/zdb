@@ -39,6 +39,7 @@ public class Session {
     /// Runs one statement in the unit of work of the session. A statement that fails leaves no change of its own.
     @Requirement({ R1_1, R1_2, R1_3, R1_4, R2_1, R2_2, R6_5 })
     public <T> T ask(Function<UnitOfWork, T> statement) {
+        this.runningWork.requireRunning();
         if (this.unit == null) {
             this.unit = this.runningWork.start();
         }
@@ -74,12 +75,12 @@ public class Session {
     }
 
     public void confirm() {
+        this.runningWork.requireRunning();
         if (this.unit == null) {
             return;
         }
-        var ending = this.unit;
+        this.runningWork.confirm(this.unit);
         this.unit = null;
-        ending.finish();
     }
 
     public void undo() {
@@ -88,6 +89,9 @@ public class Session {
         }
         var ending = this.unit;
         this.unit = null;
+        if (this.runningWork.isStopped()) {
+            return;
+        }
         ending.undo();
     }
 

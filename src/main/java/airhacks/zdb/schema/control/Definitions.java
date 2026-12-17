@@ -45,6 +45,22 @@ public class Definitions {
         this.confirmed = schemas;
     }
 
+    /// True while the unit of work has unfinished changes of the definitions.
+    public boolean isChangedBy(UnitOfWork unit) {
+        return unit != null && this.writer == unit;
+    }
+
+    public long generatedNames() {
+        return this.generatedNames;
+    }
+
+    /// Puts back the definitions that an earlier run of the application confirmed. The built-in schema stays as it is.
+    public void restore(Collection<Schema> restored, long generatedNames) {
+        restored.forEach(schema -> this.schemas.put(schema.name(), schema));
+        this.generatedNames = generatedNames;
+        this.confirmed = snapshot();
+    }
+
     /// The unit of work first takes the writer role, so the earlier state it saves is the confirmed one.
     void changing(UnitOfWork unit) {
         unit.reserveWriterRole();

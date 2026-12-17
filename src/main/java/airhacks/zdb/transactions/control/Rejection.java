@@ -12,6 +12,7 @@ public class Rejection extends RuntimeException {
         RESERVED_SAVEPOINT_NAME("42939", "An object cannot be created with the schema name ''{0}''."),
         NO_SUCH_SCHEMA("42Y07", "Schema ''{0}'' does not exist"),
         NO_SUCH_TABLE("42X05", "Table/View ''{0}'' does not exist."),
+        NO_CONNECTION("08003", "No current connection."),
         LOCK_TIMEOUT("40XL1", "A lock could not be obtained within the time requested"),
         INVALID_PROPERTY_VALUE("XCY00", "Invalid value for property ''{0}''=''{1}''.");
 

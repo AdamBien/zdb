@@ -84,6 +84,16 @@ public class Rejection extends RuntimeException {
         NOT_TABLE_OF_CURSOR_TO_REMOVE("42X28", "Delete table ''{0}'' is not target of cursor ''{1}''."),
         NOT_TABLE_OF_CURSOR_TO_CHANGE("42X29", "Update table ''{0}'' is not the target of cursor ''{1}''."),
         NO_ROW_FOUND("02000", "No row was found for FETCH, UPDATE or DELETE; or the result of a query is an empty table."),
+        ALREADY_STARTED_ELSEWHERE("XSDB6", "Another instance of Derby may have already booted the database {0}."),
+        STORAGE_FAILED("XSLA4", "Error encountered when attempting to write the transaction recovery log. Most likely the disk holding the recovery log is full. If the disk is full, the only way to proceed is to free up space on the disk by either expanding it or deleting files not related to Derby. It is also possible that the file system and/or disk where the Derby transaction log resides is read-only. The error can also be encountered if the disk or file system has failed."),
+        UNSUPPORTED_VERSION("XCW00", "Unsupported upgrade from ''{0}'' to ''{1}''."),
+        PLACE_NOT_USABLE("XBM0H", "Directory {0} cannot be created."),
+        NOT_A_DATABASE("XBM0A", "The database directory ''{0}'' exists. However, it does not contain the expected ''{1}'' file. Perhaps Derby was brought down in the middle of creating this database. You may want to delete this directory and try creating the database again."),
+        PLACE_TAKEN("XSDF0", "Could not create file {0} as it already exists."),
+        DAMAGED_DATA("ZDB01", "The stored data at {0} is damaged: {1}."),
+        NAME_MISSING("ZDB02", "A database without storage needs a name."),
+        COPY_FAILED("ZDB03", "The backup copy at {0} could not be written: {1}."),
+        DATABASE_NOT_RUNNING("ZDB04", "The database {0} is not running."),
         TEMPORARY_TABLE_SCHEMA("428EK", "The qualifier for a declared global temporary table name must be SESSION.");
 
         String sqlState;
