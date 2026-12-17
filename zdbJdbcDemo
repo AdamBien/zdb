@@ -1,0 +1,170 @@
+#!/usr/bin/env -S java --source 25 -cp ./zbo/zdb.jar
+import module java.sql;
+
+String name = MethodHandles.lookup().lookupClass().getName();
+String version = "2026-12-17.1";
+
+static final String ADDRESS = "jdbc:zdb:memory:releases";
+static final String ALL = "SELECT VERSION, CODENAME, RELEASED, LTS FROM JAVA_RELEASES ORDER BY VERSION";
+static final String COUNT = "SELECT COUNT(*) FROM JAVA_RELEASES";
+
+/// A row of JAVA_RELEASES. A date leaves the row as a date without a zone on request.
+record Release(long version, String codename, LocalDate released, boolean lts) {
+
+    static Release of(ResultSet row) throws SQLException {
+        return new Release(row.getLong("VERSION"), row.getString("CODENAME"), row.getObject("RELEASED", LocalDate.class),
+                row.getBoolean("LTS"));
+    }
+
+    void addTo(PreparedStatement insert) throws SQLException {
+        insert.setLong(1, version);
+        insert.setString(2, codename);
+        insert.setObject(3, released);
+        insert.setBoolean(4, lts);
+        insert.addBatch();
+    }
+
+    @Override
+    public String toString() {
+        return "Java %d (%s), released %s%s".formatted(version, codename, released, lts ? ", LTS" : "");
+    }
+}
+
+static PreparedStatement prepared(Connection connection, String sql, Object... values) throws SQLException {
+    var statement = connection.prepareStatement(sql);
+    for (var mark = 1; mark <= values.length; mark++) {
+        statement.setObject(mark, values[mark - 1]);
+    }
+    return statement;
+}
+
+/// The answer of a question as Java records.
+static List<Release> releases(Connection connection, String sql, Object... values) throws SQLException {
+    var releases = new ArrayList<Release>();
+    try (var statement = prepared(connection, sql, values); var rows = statement.executeQuery()) {
+        while (rows.next()) {
+            releases.add(Release.of(rows));
+        }
+    }
+    return releases;
+}
+
+/// The answer of a question as it comes: one list of values for each row.
+static List<List<Object>> ask(Connection connection, String sql, Object... values) throws SQLException {
+    var answer = new ArrayList<List<Object>>();
+    try (var statement = prepared(connection, sql, values); var rows = statement.executeQuery()) {
+        var columns = rows.getMetaData().getColumnCount();
+        while (rows.next()) {
+            var row = new ArrayList<Object>();
+            for (var column = 1; column <= columns; column++) {
+                row.add(rows.getObject(column));
+            }
+            answer.add(row);
+        }
+    }
+    return answer;
+}
+
+static int run(Connection connection, String sql) throws SQLException {
+    try (var statement = connection.createStatement()) {
+        return statement.executeUpdate(sql);
+    }
+}
+
+static String rejection(Connection connection, String sql) {
+    try {
+        run(connection, sql);
+        return "accepted";
+    } catch (SQLException rejection) {
+        return "ERROR %s: %s".formatted(rejection.getSQLState(), rejection.getMessage());
+    }
+}
+
+static String connecting(String address) {
+    try (var connection = DriverManager.getConnection(address)) {
+        var note = connection.getWarnings();
+        return note == null ? "connected" : "connected, note %s: %s".formatted(note.getSQLState(), note.getMessage());
+    } catch (SQLException rejection) {
+        return "ERROR %s: %s".formatted(rejection.getSQLState(), rejection.getMessage());
+    }
+}
+
+static void show(String title, List<?> lines) {
+    IO.println("\n%s\n%s".formatted(title, lines.stream().map(line -> "  " + line).collect(Collectors.joining("\n"))));
+}
+
+void main(String... args) throws Exception {
+    IO.println(name + " " + version);
+    show("Connect: an address without create=true does not create a database", List.of(connecting(ADDRESS)));
+    try (var connection = DriverManager.getConnection(ADDRESS + ";create=true")) {
+        IO.println("\ndatabase without storage at %s".formatted(connection.getMetaData().getURL()));
+
+        // Create
+        run(connection, """
+                CREATE TABLE JAVA_RELEASES (
+                    VERSION INT NOT NULL PRIMARY KEY,
+                    CODENAME VARCHAR(20) NOT NULL,
+                    RELEASED DATE,
+                    LTS BOOLEAN DEFAULT FALSE,
+                    CONSTRAINT MODERN CHECK (VERSION >= 8))
+                """);
+        var added = List.of(
+                new Release(8, "Spider", LocalDate.of(2014, 3, 18), true),
+                new Release(11, "none", LocalDate.of(2018, 9, 25), true),
+                new Release(17, "none", LocalDate.of(2021, 9, 14), true),
+                new Release(21, "none", LocalDate.of(2023, 9, 19), false),
+                new Release(24, "none", LocalDate.of(2025, 3, 18), false));
+        try (var insert = connection.prepareStatement("INSERT INTO JAVA_RELEASES VALUES (?, ?, ?, ?)")) {
+            for (var release : added) {
+                release.addTo(insert);
+            }
+            IO.println("\nCreate: %d rows added in one batch".formatted(IntStream.of(insert.executeBatch()).sum()));
+        }
+
+        // Read
+        show("Read: every release", releases(connection, ALL));
+        show("Read: LTS releases after a version given as a parameter", releases(connection,
+                "SELECT VERSION, CODENAME, RELEASED, LTS FROM JAVA_RELEASES WHERE LTS = TRUE AND VERSION > ? ORDER BY VERSION", 8));
+        show("Read: September releases per year", ask(connection, """
+                SELECT YEAR(RELEASED), COUNT(*) FROM JAVA_RELEASES WHERE MONTH(RELEASED) = 9
+                GROUP BY YEAR(RELEASED) ORDER BY 1
+                """));
+
+        // Update
+        var changed = run(connection, "UPDATE JAVA_RELEASES SET LTS = TRUE WHERE VERSION = 21");
+        show("Update: %d row changed".formatted(changed), releases(connection, ALL.replace("ORDER", "WHERE VERSION = 21 ORDER")));
+
+        // Delete
+        var removed = run(connection, "DELETE FROM JAVA_RELEASES WHERE LTS = FALSE");
+        show("Delete: %d row removed".formatted(removed), releases(connection, ALL));
+
+        // Rules of the table
+        show("Rejected by the table", List.of(
+                rejection(connection, "INSERT INTO JAVA_RELEASES VALUES (17, 'again', '2021-09-14', TRUE)"),
+                rejection(connection, "INSERT INTO JAVA_RELEASES VALUES (7, 'Dolphin', '2011-07-28', FALSE)")));
+
+        // Unit of work: undone changes leave no trace
+        connection.setAutoCommit(false);
+        run(connection, "DELETE FROM JAVA_RELEASES");
+        var inside = ask(connection, COUNT);
+        connection.rollback();
+        show("Unit of work: rows inside %s, after the undo".formatted(inside), ask(connection, COUNT));
+        connection.setAutoCommit(true);
+
+        // What exists
+        var columns = new ArrayList<String>();
+        try (var described = connection.getMetaData().getColumns(null, "APP", "JAVA_RELEASES", "%")) {
+            while (described.next()) {
+                columns.add("%s %s, nullable: %s".formatted(described.getString("COLUMN_NAME"), described.getString("TYPE_NAME"),
+                        described.getString("IS_NULLABLE")));
+            }
+        }
+        show("Described by the connection", columns);
+    }
+
+    // The database outlives its connections; it is gone when this script ends
+    show("Connect again with create=true", List.of(connecting(ADDRESS + ";create=true")));
+    try (var again = DriverManager.getConnection(ADDRESS)) {
+        show("After the close of the first connection", releases(again, ALL));
+    }
+}
