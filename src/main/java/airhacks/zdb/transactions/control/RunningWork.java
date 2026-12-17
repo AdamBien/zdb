@@ -6,7 +6,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
-import airhacks.zcfg.ZCfg;
+import airhacks.zdb.configuration.control.ZCfg;
 import airhacks.zdb.transactions.Requirement;
 import airhacks.zdb.transactions.control.Rejection.Reason;
 import airhacks.zdb.transactions.entity.UnitOfWork;

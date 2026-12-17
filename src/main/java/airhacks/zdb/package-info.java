@@ -6,7 +6,7 @@
 ///
 /// ## Components
 /// - `schema` may call `transactions`; `transactions` may only read the definitions of `schema`.
-/// - `transactions` may call `recovery`.
+/// - `transactions` may call `recovery` and `configuration`.
 /// - `rows` may call `schema`, `transactions` and `query`.
 /// - `query` may call `schema`, `rows` and `transactions`.
 /// - `recovery` may call `schema`, `rows` and `transactions`.
