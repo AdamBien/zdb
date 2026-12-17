@@ -7,6 +7,7 @@
 /// ## Components
 /// - `schema` may call `transactions`; `transactions` may only read the definitions of `schema`.
 /// - `transactions` may call `recovery`.
+/// - `rows` may call `schema`, `transactions` and `query`.
 ///
 /// ## Stack
 /// - zb · zunit · zcfg · java-conventions · library jar · base package `airhacks.zdb`
