@@ -22,29 +22,45 @@ zdb serves any application that keeps its data in its own process. Three example
 | Issue trackers | issues, their states, links and history; each change is one unit of work |
 | Search engines | documents and their index terms as tables; a search is a query over them |
 
+<!-- sbce:generated:start — projection of the specs; do not edit; `apply` regenerates from the system doc + per-BC package docs -->
+> Keep an application's relational data inside the application itself, defined, changed and queried in a small SQL subset, in isolated all-or-nothing units of work whose confirmed changes survive a crash.
+
+**Vision:** An agent stores and recalls what it knows with nothing but the SQL it already knows.
+
 ## Capabilities
+- **schema** — keep every definition the application makes and answer what exists and how it is defined through built-in tables · [`spec`](src/main/java/airhacks/zdb/schema/package-info.java)
+- **rows** — add, change and remove rows and keep every row in line with the definition of its table · [`spec`](src/main/java/airhacks/zdb/rows/package-info.java)
+- **query** — answer a question in the SQL subset with the rows that Derby gives for the same statement · [`spec`](src/main/java/airhacks/zdb/query/package-info.java)
+- **transactions** — apply all changes of a unit of work or none, and hide unfinished changes from other units of work · [`spec`](src/main/java/airhacks/zdb/transactions/package-info.java)
+- **recovery** — keep every confirmed change on host storage and restore the last confirmed state when the application starts the database · [`spec`](src/main/java/airhacks/zdb/recovery/package-info.java)
+- **sessions** — give the application a session on a running database that takes every statement of the SQL subset, keeps its state between statements, and answers each statement in one shape · [`spec`](src/main/java/airhacks/zdb/sessions/package-info.java)
 
-Each capability is one business component ([BCE](https://bce.design)) with its spec in the component's `package-info.java` ([sbce](https://sbce.space)). Build order is top to bottom: `schema` is first because every other capability needs a table to work on; the order is otherwise free.
-
-| Capability | Promise |
-|---|---|
-| `schema` | defines tables, keys, constraints, indexes and views; answers what exists through built-in tables |
-| `rows` | adds, changes and removes rows; keeps every row in line with its table's definition |
-| `query` | answers a question in the SQL subset with the rows Derby gives for that statement |
-| `transactions` | applies all changes of a unit of work or none; hides unfinished changes from other units of work |
-| `recovery` | restores the last confirmed state from durable storage after a crash |
-
+## Components
+<!-- projection of the system doc's ## Components wiring; edges = declared calls; never inferred from code -->
 ```mermaid
 flowchart TD
-    rows --> schema
-    query --> schema
-    rows --> transactions
-    query --> transactions
+    schema --> transactions
+    transactions -. reads definitions .-> schema
     transactions --> recovery
-    recovery --> storage[(host storage)]
+    transactions --> configuration
+    rows --> schema
+    rows --> transactions
+    rows --> query
+    query --> schema
+    query --> rows
+    query --> transactions
+    recovery --> schema
+    recovery --> rows
+    recovery --> transactions
+    sessions --> schema
+    sessions --> rows
+    sessions --> query
+    sessions --> transactions
+    sessions --> recovery
 ```
 
-An arrow reads "relies on".
+An arrow reads "may call".
+<!-- sbce:generated:end -->
 
 ## Invariants
 
@@ -66,7 +82,49 @@ An arrow reads "relies on".
 
 ## Status
 
-Inception. The capabilities above are the target; none is implemented yet. `schema` is first.
+The six capabilities are implemented and tested: every statement of every spec has a test, except the six listed below.
+
+| Capability | Open statement | Why |
+|---|---|---|
+| `schema` | R12.1 | the definition-as-statement feature is deferred by spec decision D3 |
+| `rows` | R9.1, R9.2 | rows of temporary tables: a temporary table can be declared, but not yet filled or read |
+| `recovery` | R1.9 | a database stored by an older version: this is the first version |
+| `recovery` | R5.7 | a storage failure in the middle of a backup copy cannot be forced from a test |
+| `sessions` | R8.3 | removal of temporary tables at close cannot be observed until `rows` R9 is closed |
+
+Each open statement is listed in `test/<Capability>Pending.java`. These files are not part of the test run; run one directly to see its list.
+
+Known limits:
+
+- zdb's answers and error codes follow Derby's sources and tests, but are not yet checked against a running Derby.
+- Every confirmation writes all rows of each changed table, and every question reads whole tables; zdb suits small data for now.
+- The supported statements are not listed yet; the specs are the reference.
+
+## Use
+
+Put `zdb.jar` on the class path of the application. The application starts a database, opens a session on it and sends statements:
+
+```java
+var databases = new Databases();
+var database = databases.startDatabase(Path.of("data")).running();
+var session = Sessions.openSession(database);
+
+Sessions.runStatement(session, "CREATE TABLE NOTES (ID INT NOT NULL PRIMARY KEY, NOTE VARCHAR(200))");
+Sessions.runStatement(session, "INSERT INTO NOTES VALUES (?, ?)", 1L, "zdb runs in the application");
+var answer = Sessions.runStatement(session, "SELECT ID, NOTE FROM NOTES WHERE ID = ?", 1L);
+// answer.columnNames() -> [ID, NOTE], answer.rows() -> [[1, zdb runs in the application]]
+
+Sessions.closeSession(session);
+databases.stopDatabase(database);
+```
+
+`Databases` is in `airhacks.zdb.recovery.boundary`, `Sessions` in `airhacks.zdb.sessions.boundary`. A database started with a name instead of a place (`startDatabase("scratch")`) keeps nothing on storage. `zdbDemo` is a runnable script with more statements.
+
+## Conventions
+
+- `version.txt` holds the version as `YYYY.MM.DD.NN` without a trailing newline; `zbump` sets it in the same commit as the change.
+- A push to `main` builds the jar and publishes it as a GitHub release tagged `v<version>.<run number>`.
+- A spec statement without a test is listed in a `test/<Capability>Pending.java` file, never left out silently.
 
 ## Prerequisites
 
@@ -78,4 +136,4 @@ Java 25+, [zb](https://github.com/AdamBien/zb), [zunit](https://github.com/AdamB
 zb
 ```
 
-`zb` compiles the sources, packages the jar into `zbo/`, and runs the [zunit](https://github.com/AdamBien/zunit) tests; a failing test fails the build.
+`zb` compiles the sources, packages `zbo/zdb.jar`, and runs the [zunit](https://github.com/AdamBien/zunit) tests as its post-build hook.
