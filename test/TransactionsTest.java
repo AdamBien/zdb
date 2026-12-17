@@ -1,3 +1,5 @@
+import static airhacks.zdb.schema.control.Rejection.Reason.DAMAGED_DATA;
+import static airhacks.zdb.schema.control.Rejection.Reason.STORAGE_FAILED;
 import static airhacks.zdb.transactions.Requirement.Rn.*;
 import airhacks.zdb.query.boundary.QueryStatements;
 import airhacks.zdb.rows.control.StoredRows;
@@ -70,10 +72,11 @@ record Client(Session session, TransactionStatements transactions, SchemaStateme
     }
 }
 
-record Database(Definitions definitions, RunningWork work, Map<String, Client> clients, Map<String, Future<String>> waiting) {
+record Database(Definitions definitions, RunningWork work, Map<String, Client> clients, Map<String, Future<String>> waiting,
+        List<Object> handedOver) {
 
     static Database withWaitLimit(Duration waitLimit) {
-        return new Database(new Definitions(), new RunningWork(waitLimit), new HashMap<>(), new HashMap<>());
+        return new Database(new Definitions(), new RunningWork(waitLimit), new HashMap<>(), new HashMap<>(), new ArrayList<>());
     }
 
     Client client(String name) {
@@ -91,6 +94,29 @@ record Database(Definitions definitions, RunningWork work, Map<String, Client> c
                 .filter(row -> "T".equals(row.get(columns.indexOf("TABLETYPE"))))
                 .map(row -> row.get(columns.indexOf("TABLENAME")))
                 .toList();
+    }
+
+    /// Stands in for `recovery`: notes the tables of each unit of work that the BC hands over, and what others see at that moment.
+    boolean recoveryKeeps() {
+        work.keepChangesIn(this::handOver);
+        return true;
+    }
+
+    void handOver(UnitOfWork unit) {
+        handedOver.add(List.of(tableNames(unit), tableNames(null)));
+    }
+
+    /// Stands in for `recovery` that cannot make changes durable and states the rejection.
+    boolean recoveryRejects(airhacks.zdb.schema.control.Rejection.Reason reason) {
+        work.keepChangesIn(unit -> rejectChanges(unit, reason));
+        return true;
+    }
+
+    /// As `recovery` does, the stand-in has nothing to keep for a unit of work without changes.
+    static void rejectChanges(UnitOfWork unit, airhacks.zdb.schema.control.Rejection.Reason reason) {
+        if (unit.holdsWriterRole()) {
+            throw reason.of("storage", "full");
+        }
     }
 
     boolean hasOpenUnit(String client) {
@@ -171,6 +197,18 @@ static Step openUnit(String client, boolean expected) {
 
 static Step writer(String client, boolean expected) {
     return new Check("writer role of " + client, database -> database.isWriter(client), expected);
+}
+
+static Step recoveryKeeps() {
+    return new Check("recovery keeps changes", Database::recoveryKeeps, true);
+}
+
+static Step recoveryRejects(airhacks.zdb.schema.control.Rejection.Reason reason) {
+    return new Check("recovery rejects with " + reason, database -> database.recoveryRejects(reason), true);
+}
+
+static Step handedOver(List<?>... handOvers) {
+    return new Check("changes handed to recovery, and what others saw then", Database::handedOver, List.of(handOvers));
 }
 
 static Step locks(List<?>... rows) {
@@ -290,7 +328,13 @@ static List<Case> confirmation() {
 static List<Case> confirmWork() {
     return List.of(
         new Case(R3_1, a(OFF), a(T), a(U), sees("B"), a("COMMIT"), sees("B", "T", "U")),
+        new Case(R3_2, recoveryKeeps(), a(OFF), a(T), a(U), handedOver(), a("COMMIT"),
+            handedOver(List.of(List.of("T", "U"), List.of())), a("COMMIT"), handedOver(List.of(List.of("T", "U"), List.of()))),
         new Case(R3_3, a(OFF), a(T), a("COMMIT"), openUnit("A", false), b(U)),
+        new Case(R3_4, a(OFF), a(T), recoveryRejects(STORAGE_FAILED), aRejected("COMMIT", "XSLA4"), openUnit("A", true),
+            writer("A", true), sees("A", "T"), sees("B"), recoveryKeeps(), a("COMMIT"), openUnit("A", false), sees("B", "T")),
+        new Case(R3_5, a(OFF), a(T), recoveryRejects(STORAGE_FAILED), aRejected("COMMIT", "XSLA4"),
+            recoveryRejects(DAMAGED_DATA), aRejected("COMMIT", "ZDB01"), aRejected("AUTOCOMMIT ON", "ZDB01"), aRejected(U, "ZDB01"), sees("B")),
         new Case(R3_6, a(OFF), a(S), openUnit("A", true), a("COMMIT"), openUnit("A", false), sees("B")),
         new Case(R3_7, a(T), a(OFF), a("COMMIT"), a("COMMIT WORK"), openUnit("A", false), sees("B", "T")));
 }
