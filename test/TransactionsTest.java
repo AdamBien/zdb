@@ -26,7 +26,7 @@ record Client(Session session, TransactionStatements transactions, SchemaStateme
 
     static Client of(Database database) {
         var session = new Session(database.work());
-        return new Client(session, new TransactionStatements(session), new SchemaStatements(database.definitions()));
+        return new Client(session, new TransactionStatements(session, database.definitions()), new SchemaStatements(database.definitions()));
     }
 
     void run(String sql) {
@@ -343,7 +343,10 @@ static List<Case> questions() {
 static List<Case> lockTable() {
     return List.of(
         new Case(R8_1, a(T), a(OFF), a("LOCK TABLE T IN EXCLUSIVE MODE"), writer("A", true), bWaits(U), a("COMMIT"), bEnds(OK)),
-        new Case(R8_2, a(T), a(OFF), a("LOCK TABLE T IN SHARE MODE"), writer("A", false), b(U), sees("A", "T", "U")));
+        new Case(R8_2, a(T), a(OFF), a("LOCK TABLE T IN SHARE MODE"), writer("A", false), b(U), sees("A", "T", "U")),
+        new Case(R8_4, a(OFF), aRejected("LOCK TABLE NOPE IN EXCLUSIVE MODE", "42X05"), writer("A", false),
+            aRejected("LOCK TABLE NOPE IN SHARE MODE", "42X05"), aRejected("LOCK TABLE NOPE.T IN SHARE MODE", "42Y07"),
+            a(T), a("LOCK TABLE APP.T IN EXCLUSIVE MODE")));
 }
 
 static List<Case> isolation() {

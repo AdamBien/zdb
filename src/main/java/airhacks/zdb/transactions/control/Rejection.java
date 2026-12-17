@@ -10,6 +10,8 @@ public class Rejection extends RuntimeException {
         NO_SUCH_SAVEPOINT("3B001", "SAVEPOINT, {0} does not  exist or is not active in the current transaction."),
         SAVEPOINT_EXISTS("3B501", "A SAVEPOINT with the passed name already exists in the current transaction."),
         RESERVED_SAVEPOINT_NAME("42939", "An object cannot be created with the schema name ''{0}''."),
+        NO_SUCH_SCHEMA("42Y07", "Schema ''{0}'' does not exist"),
+        NO_SUCH_TABLE("42X05", "Table/View ''{0}'' does not exist."),
         LOCK_TIMEOUT("40XL1", "A lock could not be obtained within the time requested"),
         INVALID_PROPERTY_VALUE("XCY00", "Invalid value for property ''{0}''=''{1}''.");
 

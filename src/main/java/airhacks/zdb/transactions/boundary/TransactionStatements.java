@@ -4,9 +4,11 @@ import static airhacks.zdb.transactions.Requirement.Rn.*;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import airhacks.zdb.schema.control.Definitions;
 import airhacks.zdb.transactions.Requirement;
 import airhacks.zdb.transactions.control.Rejection.Reason;
 import airhacks.zdb.transactions.control.Session;
+import airhacks.zdb.transactions.entity.UnitOfWork;
 
 /// The statements of one application session that start, structure and end its units of work.
 public class TransactionStatements {
@@ -26,9 +28,11 @@ public class TransactionStatements {
             "READ UNCOMMITTED");
 
     Session session;
+    Definitions definitions;
 
-    public TransactionStatements(Session session) {
+    public TransactionStatements(Session session, Definitions definitions) {
         this.session = session;
+        this.definitions = definitions;
     }
 
     static Matcher read(Pattern pattern, String statement) {
@@ -65,14 +69,34 @@ public class TransactionStatements {
         this.session.releaseSavepoint(read(RELEASE_SAVEPOINT, statement).group(1));
     }
 
-    @Requirement({ R8_1, R8_2 })
+    @Requirement({ R8_1, R8_2, R8_4 })
     public void lockTable(String statement) {
         var matcher = read(LOCK_TABLE, statement);
-        if ("EXCLUSIVE".equals(matcher.group(2))) {
-            this.session.lockExclusively(matcher.group(1));
-            return;
+        var table = matcher.group(1);
+        var exclusive = "EXCLUSIVE".equals(matcher.group(2));
+        this.session.run(unit -> lock(unit, table, exclusive));
+    }
+
+    /// A share lock has no effect; the statement still belongs to the unit of work.
+    void lock(UnitOfWork unit, String table, boolean exclusive) {
+        requireTable(this.definitions.seenBy(unit), table);
+        if (exclusive) {
+            unit.lockTable(table);
         }
-        this.session.lockShared(matcher.group(1));
+    }
+
+    /// An unqualified name refers to the schema that Derby uses by default.
+    static void requireTable(Definitions visible, String table) {
+        var separator = table.indexOf('.');
+        var schemaName = separator < 0 ? Definitions.DEFAULT_SCHEMA : table.substring(0, separator);
+        var tableName = table.substring(separator + 1);
+        var schema = visible.schemas().stream()
+                .filter(candidate -> candidate.name().equals(schemaName))
+                .findFirst()
+                .orElseThrow(() -> Reason.NO_SUCH_SCHEMA.of(schemaName));
+        if (!schema.tables().containsKey(tableName) && !schema.synonyms().containsKey(tableName)) {
+            throw Reason.NO_SUCH_TABLE.of(table);
+        }
     }
 
     @Requirement({ R3_1, R3_3, R3_6, R3_7, R5_6 })

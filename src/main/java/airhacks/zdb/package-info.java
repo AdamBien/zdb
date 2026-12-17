@@ -5,7 +5,7 @@
 /// - An agent stores and recalls what it knows with nothing but the SQL it already knows.
 ///
 /// ## Components
-/// - `schema` may call `transactions`; never the reverse.
+/// - `schema` may call `transactions`; `transactions` may only read the definitions of `schema`.
 /// - `transactions` may call `recovery`.
 ///
 /// ## Stack

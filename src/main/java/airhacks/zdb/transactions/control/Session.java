@@ -121,13 +121,4 @@ public class Session {
     static Savepoint existing(UnitOfWork unit, String name) {
         return unit.savepoint(name).orElseThrow(() -> Reason.NO_SUCH_SAVEPOINT.of(name));
     }
-
-    public void lockExclusively(String table) {
-        run(unit -> unit.lockTable(table));
-    }
-
-    /// A share lock has no effect; the statement still belongs to the unit of work.
-    public void lockShared(String table) {
-        run(_ -> {});
-    }
 }
