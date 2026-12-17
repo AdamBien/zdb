@@ -1,6 +1,8 @@
 import static airhacks.zdb.rows.Requirement.Rn.*;
 import airhacks.zdb.query.boundary.QueryStatements;
 import airhacks.zdb.query.control.OpenCursors;
+import airhacks.zdb.recovery.boundary.Databases;
+import airhacks.zdb.recovery.control.RunningDatabase;
 import airhacks.zdb.rows.Requirement.Rn;
 import airhacks.zdb.rows.control.Outcome;
 import airhacks.zdb.rows.boundary.RowStatements;
@@ -23,6 +25,8 @@ static final String SHARED_KEY = "23505";
 static final String SYNTAX = "42X01";
 static final String NO_ROW_FOUND = "02000: No row was found for FETCH, UPDATE or DELETE; or the result of a query is an empty table.";
 static final String P_ROWS = "INSERT INTO P VALUES (1, 'a'), (2, 'b'), (3, 'c')";
+static final List<String> UNFINISHED = List.of(P, P_ROWS, OFF, "INSERT INTO P VALUES (4, 'd')", "UPDATE P SET NAME = 'x' WHERE ID = 1",
+        "DELETE FROM P WHERE ID = 2");
 static final String OPEN_C = "OPEN C SELECT ID, NAME FROM P FOR UPDATE";
 static final String NO_CURRENT_ROW = "24000";
 static final String NO_SUCH_CURSOR = "42X30";
@@ -110,6 +114,10 @@ record Database(Definitions definitions, RunningWork work, StoredRows stored, Ma
         return new Database(new Definitions(), new RunningWork(), new StoredRows(), new HashMap<>());
     }
 
+    static Database of(RunningDatabase running) {
+        return new Database(running.definitions(), running.work(), running.storedRows(), new HashMap<>());
+    }
+
     Client client(String name) {
         return clients.computeIfAbsent(name, _ -> Client.of(this));
     }
@@ -175,6 +183,53 @@ static Step writer(String client, boolean expected) {
 
 static Step rejection(String statement, String expected) {
     return new Check("rejection of `%s`".formatted(statement), database -> database.client("A").rejection(statement), expected);
+}
+
+static Step afterStop(String table, List<String> statements, List<?>... rows) {
+    return new Check("rows of %s after a stop and a start".formatted(table), _ -> rowsAfterStop(table, statements), List.of(rows));
+}
+
+static Step afterCrash(String table, List<String> statements, List<?>... rows) {
+    return new Check("rows of %s after an end without a stop".formatted(table), _ -> rowsAfterCrash(table, statements), List.of(rows));
+}
+
+static Path emptyPlace() {
+    try {
+        return Files.createTempDirectory("zdb-rows-").resolve("db");
+    } catch (IOException failure) {
+        throw new UncheckedIOException(failure);
+    }
+}
+
+/// The application runs the statements, stops the database, and starts it again.
+static Object rowsAfterStop(String table, List<String> statements) {
+    var place = emptyPlace();
+    var databases = new Databases();
+    var running = databases.startDatabase(place).running();
+    var client = Database.of(running).client("A");
+    var failed = statements.stream().filter(sql -> !client.outcome(sql).matches("OK|\\d+ rows")).toList();
+    databases.stopDatabase(running);
+    return failed.isEmpty() ? Database.of(databases.startDatabase(place).running()).rowsSeenBy("A", table) : failed;
+}
+
+/// Another application runs the statements and ends without a stop; this application then starts the database.
+static Object rowsAfterCrash(String table, List<String> statements) {
+    var place = emptyPlace();
+    var command = new ArrayList<>(List.of(ProcessHandle.current().info().command().orElse("java"), "-ea", "--source", "25",
+            "--class-path", System.getProperty("java.class.path"), "test/OtherApplication.java", place.toString()));
+    command.addAll(statements);
+    command.add("HALT");
+    try {
+        var process = new ProcessBuilder(command).redirectErrorStream(true).start();
+        var said = process.inputReader().readLine();
+        process.waitFor();
+        return "ready".equals(said) ? Database.of(new Databases().startDatabase(place).running()).rowsSeenBy("A", table) : String.valueOf(said);
+    } catch (IOException failure) {
+        throw new UncheckedIOException(failure);
+    } catch (InterruptedException _) {
+        Thread.currentThread().interrupt();
+        return "interrupted";
+    }
 }
 
 static List<Object> row(Object... values) {
@@ -319,6 +374,9 @@ static List<Case> unitOfWork() {
         new Case(R8_2, a(P), a("INSERT INTO P VALUES (1, 'a'), (2, 'b')", 2), a(OFF), a("INSERT INTO P VALUES (3, 'c')", 1),
             a("UPDATE P SET NAME = 'x'", 3), a("DELETE FROM P", 3), a("ROLLBACK WORK"), shows("P", row(1L, "a"), row(2L, "b")),
             a("TRUNCATE TABLE P", 0), shows("P"), a("ROLLBACK WORK"), shows("P", row(1L, "a"), row(2L, "b"))),
+        new Case(R8_3, afterStop("P", UNFINISHED, row(1L, "a"), row(2L, "b"), row(3L, "c")),
+            afterCrash("P", UNFINISHED, row(1L, "a"), row(2L, "b"), row(3L, "c")),
+            afterCrash("P", List.of(P, P_ROWS, OFF, "TRUNCATE TABLE P"), row(1L, "a"), row(2L, "b"), row(3L, "c"))),
         new Case(R8_4, a(P), a(OFF), a("INSERT INTO P VALUES (1, 'a')", 1), aRejected("INSERT INTO P VALUES (2, 'b'), (1, 'c')", SHARED_KEY),
             aRejected("INSERT INTO P VALUES (3, 'c'), (4, 'toolong')", "22001"), shows("P", row(1L, "a"))),
         new Case(R8_5, a(P), a("INSERT INTO P VALUES (1, 'a')", 1), a("DROP TABLE P"), a(P), shows("P")));

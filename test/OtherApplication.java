@@ -18,6 +18,9 @@ void main(String... args) throws IOException {
         switch (sql.split(" ")[0]) {
             case "AUTOCOMMIT" -> transactions.chooseConfirmation(sql);
             case "CREATE" -> session.run(unit -> schema.defineTable(unit, sql));
+            case "UPDATE" -> session.run(unit -> rows.changeRows(unit, sql));
+            case "DELETE" -> session.run(unit -> rows.removeRows(unit, sql));
+            case "TRUNCATE" -> session.run(unit -> rows.emptyTable(unit, sql));
             default -> session.run(unit -> rows.addRows(unit, sql));
         }
     }
