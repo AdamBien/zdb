@@ -29,17 +29,44 @@ public class Definitions {
 
     Map<String, Schema> schemas = new LinkedHashMap<>();
     long generatedNames;
+    volatile Map<String, Schema> confirmed;
+    volatile UnitOfWork writer;
 
     public Definitions() {
         var builtIn = new Schema(BUILT_IN_SCHEMA);
         BuiltInTables.definitions().forEach(builtIn::keep);
         this.schemas.put(BUILT_IN_SCHEMA, builtIn);
         this.schemas.put(DEFAULT_SCHEMA, new Schema(DEFAULT_SCHEMA));
+        this.confirmed = snapshot();
     }
 
+    Definitions(Map<String, Schema> schemas) {
+        this.schemas = schemas;
+        this.confirmed = schemas;
+    }
+
+    /// The unit of work first takes the writer role, so the earlier state it saves is the confirmed one.
     void changing(UnitOfWork unit) {
+        unit.reserveWriterRole();
+        if (this.writer != unit) {
+            this.writer = unit;
+            unit.onEnd(this::publish);
+        }
         var earlier = snapshot();
         unit.onUndo(() -> this.schemas = earlier);
+    }
+
+    void publish() {
+        this.confirmed = snapshot();
+        this.writer = null;
+    }
+
+    /// The definitions as a unit of work sees them: its own unfinished changes, and of other units of work only the confirmed ones.
+    public Definitions seenBy(UnitOfWork viewer) {
+        if (this.writer == viewer) {
+            return this;
+        }
+        return new Definitions(this.confirmed);
     }
 
     Map<String, Schema> snapshot() {
