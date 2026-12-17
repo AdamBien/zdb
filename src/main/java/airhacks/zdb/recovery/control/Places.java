@@ -54,7 +54,8 @@ public interface Places {
         file.write(List.of(whole, Entry.of(JournalFile.START)));
         var work = RunningWork.configured();
         work.keepChangesIn(new StoredJournal(file, definitions, storedRows));
-        return new Started(new RunningDatabase(database, definitions, storedRows, work, release), note(entries));
+        var running = RunningDatabases.started(new RunningDatabase(database, definitions, storedRows, work, release));
+        return new Started(running, note(entries));
     }
 
     static Change confirmedState(List<Entry> entries) throws IOException {
@@ -72,6 +73,10 @@ public interface Places {
             return Note.NEW;
         }
         return entries.getLast().kind() == JournalFile.STOP ? Note.STOPPED_IN_ORDER : Note.RECOVERED_AFTER_CRASH;
+    }
+
+    static boolean holdsDatabase(Path place) {
+        return JournalFile.in(place).exists();
     }
 
     /// A place holds a database, or nothing: it does not exist yet or is empty.
@@ -147,6 +152,7 @@ public interface Places {
         } finally {
             running.release().run();
             running.database().stopped();
+            RunningDatabases.stopped(running);
         }
     }
 

@@ -34,6 +34,7 @@ zdb serves any application that keeps its data in its own process. Three example
 - **transactions** — apply all changes of a unit of work or none, and hide unfinished changes from other units of work · [`spec`](src/main/java/airhacks/zdb/transactions/package-info.java)
 - **recovery** — keep every confirmed change on host storage and restore the last confirmed state when the application starts the database · [`spec`](src/main/java/airhacks/zdb/recovery/package-info.java)
 - **sessions** — give the application a session on a running database that takes every statement of the SQL subset, keeps its state between statements, and answers each statement in one shape · [`spec`](src/main/java/airhacks/zdb/sessions/package-info.java)
+- **jdbc** — give the application a connection for a connection address that starts the named database when needed and exposes everything zdb offers through the standard database interface of the platform · [`spec`](src/main/java/airhacks/zdb/jdbc/package-info.java)
 
 ## Components
 <!-- projection of the system doc's ## Components wiring; edges = declared calls; never inferred from code -->
@@ -57,6 +58,9 @@ flowchart TD
     sessions --> query
     sessions --> transactions
     sessions --> recovery
+    jdbc --> recovery
+    jdbc --> sessions
+    jdbc --> schema
 ```
 
 An arrow reads "may call".

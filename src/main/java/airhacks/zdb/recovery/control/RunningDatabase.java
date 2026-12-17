@@ -11,6 +11,7 @@ public record RunningDatabase(Database database, Definitions definitions, Stored
         Runnable release) {
 
     public static RunningDatabase withoutStorage(Database database) {
-        return new RunningDatabase(database, new Definitions(), new StoredRows(), RunningWork.configured(), () -> {});
+        return RunningDatabases.started(
+                new RunningDatabase(database, new Definitions(), new StoredRows(), RunningWork.configured(), () -> {}));
     }
 }
