@@ -1,6 +1,6 @@
 # zdb
 
-A relational database that runs inside a Java application: one jar, no dependencies, no server. The application defines, changes and queries its data in a SQL subset, in isolated all-or-nothing units of work whose confirmed changes survive a crash.
+A relational database that runs inside a Java application: one jar of 355 kB, no dependencies, no server. The application defines, changes and queries its data in a SQL subset, in isolated all-or-nothing units of work whose confirmed changes survive a crash.
 
 The application reaches zdb through JDBC, the standard database interface of Java, or through zdb's own sessions.
 
@@ -195,3 +195,12 @@ zb
 ```
 
 `zb` compiles the sources, packages `zbo/zdb.jar`, and runs the [zunit](https://github.com/AdamBien/zunit) tests as its post-build hook.
+
+| | |
+|---|---|
+| Size of `zbo/zdb.jar` | 355 kB (354,901 bytes) |
+| Sources | 96 files, about 12,000 lines |
+| Compile and package | under 1 second |
+| Full build with the 17 test classes | about 6.5 seconds |
+
+Measured on Linux with Java 25 and 9 cores, as the wall-clock time of `zb`.
