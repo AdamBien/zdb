@@ -8,8 +8,6 @@ The vision: zdb is the memory of an agent such as [zsmith](https://github.com/Ad
 
 zdb is built from specs, with [Apache Derby](https://db.apache.org/derby/) as the behavioral reference: every supported statement returns the result Derby's tests record or expect. Derby's ideas and code are reused where they fit a spec.
 
-zdb was created live during the [airhacks.live](https://airhacks.live) workshop [LLM-Assisted Legacy System Migration to Modern Java](https://workshops.adam-bien.com/llm-assisted-legacy-system-migration-to-modern-java.htm) on Thursday, December 17th, 2026.
-
 ## SQL subset
 
 The subset follows Derby. It includes the SQL:1999 and later statements that Derby supports, and Derby's own features such as indexes. A statement is kept when Derby supports it and its tests answer it, unless building it costs more than its use justifies. zdb does not support what Derby does not support, and conforming to a whole standard is not a goal.
@@ -203,3 +201,9 @@ zb
 | Full build with the 17 test classes | about 6.5 seconds |
 
 Measured on Linux with Java 25 and 9 cores, as the wall-clock time of `zb`.
+
+---
+
+zdb was created live during the [airhacks.live](https://airhacks.live) workshop [LLM-Assisted Legacy System Migration to Modern Java](https://workshops.adam-bien.com/llm-assisted-legacy-system-migration-to-modern-java.htm) on Thursday, December 17th, 2026.
+
+In-person workshops are also held at Munich Airport (MUC) through [airhacks.university](https://airhacks.university).
