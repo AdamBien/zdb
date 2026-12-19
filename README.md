@@ -4,7 +4,7 @@ A relational database that runs inside a Java application: one jar of 355 kB, no
 
 The application reaches zdb through JDBC, the standard database interface of Java, or through zdb's own sessions.
 
-The vision: an agent stores and recalls what it knows with nothing but the SQL it already knows. The SQL subset is SQL as Derby supports it, without zdb-specific syntax, so an agent reads the schema from the built-in tables and writes its queries on the fly.
+The vision: zdb is the memory of an agent such as [zsmith](https://github.com/AdamBien/zsmith). The agent stores and recalls what it knows in plain SQL, a language it already speaks, so it needs no memory API to learn. The SQL subset is the one Apache Derby supports, so an agent reads the schema from the built-in tables and writes its queries on the fly.
 
 zdb is built from specs. [Apache Derby](https://db.apache.org/derby/) is the reference for behavior: for every supported statement, zdb returns the result Derby's tests record or expect. Derby's ideas and code are reused where they fit a spec.
 
