@@ -8,6 +8,31 @@ The vision: zdb is the memory of an agent such as [zsmith](https://github.com/Ad
 
 zdb is built from specs, with [Apache Derby](https://db.apache.org/derby/) as the behavioral reference: every supported statement returns the result Derby's tests record or expect. Derby's ideas and code are reused where they fit a spec.
 
+## Example
+
+The driver registers itself; the application needs only a connection address:
+
+```java
+try (var connection = DriverManager.getConnection("jdbc:zdb:memory:notes;create=true")) {
+    try (var statement = connection.createStatement()) {
+        statement.executeUpdate("CREATE TABLE NOTES (ID INT NOT NULL PRIMARY KEY, NOTE VARCHAR(200))");
+    }
+    try (var insert = connection.prepareStatement("INSERT INTO NOTES VALUES (?, ?)")) {
+        insert.setInt(1, 1);
+        insert.setString(2, "zdb runs in the application");
+        insert.executeUpdate();
+    }
+    try (var select = connection.prepareStatement("SELECT ID, NOTE FROM NOTES WHERE ID = ?")) {
+        select.setInt(1, 1);
+        try (var rows = select.executeQuery()) {
+            while (rows.next()) {
+                IO.println(rows.getInt("ID") + " " + rows.getString("NOTE"));
+            }
+        }
+    }
+}
+```
+
 ## SQL subset
 
 The subset follows Derby. It includes the SQL:1999 and later statements that Derby supports, and Derby's own features such as indexes. A statement is kept when Derby supports it and its tests answer it, unless building it costs more than its use justifies. zdb does not support what Derby does not support, and conforming to a whole standard is not a goal.
@@ -112,29 +137,6 @@ Known limits:
 Put `zdb.jar` on the application's class path. Access is through JDBC or zdb's own sessions.
 
 ### JDBC
-
-The driver registers itself; the application needs only a connection address:
-
-```java
-try (var connection = DriverManager.getConnection("jdbc:zdb:memory:notes;create=true")) {
-    try (var statement = connection.createStatement()) {
-        statement.executeUpdate("CREATE TABLE NOTES (ID INT NOT NULL PRIMARY KEY, NOTE VARCHAR(200))");
-    }
-    try (var insert = connection.prepareStatement("INSERT INTO NOTES VALUES (?, ?)")) {
-        insert.setInt(1, 1);
-        insert.setString(2, "zdb runs in the application");
-        insert.executeUpdate();
-    }
-    try (var select = connection.prepareStatement("SELECT ID, NOTE FROM NOTES WHERE ID = ?")) {
-        select.setInt(1, 1);
-        try (var rows = select.executeQuery()) {
-            while (rows.next()) {
-                IO.println(rows.getInt("ID") + " " + rows.getString("NOTE"));
-            }
-        }
-    }
-}
-```
 
 The address follows Derby's shape with zdb's prefix:
 
