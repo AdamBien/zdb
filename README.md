@@ -1,16 +1,16 @@
 # zdb
 
-Embedded, zero-dependency 355 kB in-memory and persistent relational database for Java.
+Embedded relational database for Java: one 355 kB jar, no dependencies, in memory or on disk.
 
-The application defines, changes and queries its data in a SQL subset, in isolated all-or-nothing units of work whose confirmed changes survive a crash. It ships as one zero-dependency jar with no server, and reaches zdb through JDBC or zdb's own sessions.
+zdb runs in the application's process, without a server. The application reaches it through JDBC or zdb's own sessions and works on its data in a subset of Derby's SQL, in transactions whose committed changes survive a crash.
 
-The vision: zdb is the memory of an agent such as [zsmith](https://github.com/AdamBien/zsmith). The agent stores and recalls what it knows in SQL, which it already speaks, so it needs no memory API. The SQL subset is Derby's, so the agent reads the schema from the built-in tables and writes its queries on the fly.
+The vision: zdb is the memory of an agent such as [zsmith](https://github.com/AdamBien/zsmith). The agent already speaks SQL, so it needs no memory API: it reads the schema from the system tables and writes its queries on the fly. zdb also suits other applications that keep small relational data in their own process, such as an issue tracker.
 
-zdb is built from specs, with [Apache Derby](https://db.apache.org/derby/) as the behavioral reference: every supported statement returns the result Derby's tests record or expect. Derby's ideas and code are reused where they fit a spec.
+zdb is built from specs, with [Apache Derby](https://db.apache.org/derby/) as the behavioral reference: every supported statement is specified to return the result Derby's tests record or expect. Derby's ideas and code are reused where they fit a spec. The specs, and the sections below that come from them, say *unit of work* for a transaction, *confirmed* for committed and *built-in tables* for system tables.
 
 ## Example
 
-The driver registers itself; the application needs only a connection address:
+The driver registers itself; the application needs only a JDBC URL:
 
 ```java
 try (var connection = DriverManager.getConnection("jdbc:zdb:memory:notes;create=true")) {
@@ -33,21 +33,56 @@ try (var connection = DriverManager.getConnection("jdbc:zdb:memory:notes;create=
 }
 ```
 
+## Use
+
+Put `zdb.jar` on the application's class path.
+
+### JDBC
+
+The URL follows Derby's shape with zdb's prefix:
+
+| URL | Database |
+|---|---|
+| `jdbc:zdb:memory:<name>` | an in-memory database with that name |
+| `jdbc:zdb:<path>` | a database stored at that path |
+| `…;create=true` | creates the database when it does not exist |
+
+- A connection starts the database when it is not running. Without `create=true`, a database that does not exist is rejected with Derby's error `XJ004`.
+- A database outlives its connections. When the application ends, zdb stops the databases that connections started; an in-memory database is discarded.
+- All attributes except `create=true` are ignored, including `shutdown`, `user` and `password`.
+- A connection supports prepared statements, batches, transaction control (`setAutoCommit`, `commit`, `rollback`), savepoints and named cursors.
+- `getMetaData()` describes tables, columns, primary keys, indexes and schemas.
+- An error carries Derby's SQL state and text.
+
+[`zdbJdbcDemo`](zdbJdbcDemo) is a runnable script with more statements.
+
+### Sessions
+
+The application starts a database, opens a session on it and sends statements:
+
+```java
+var databases = new Databases();
+var database = databases.startDatabase(Path.of("data")).running();
+var session = Sessions.openSession(database);
+
+Sessions.runStatement(session, "CREATE TABLE NOTES (ID INT NOT NULL PRIMARY KEY, NOTE VARCHAR(200))");
+Sessions.runStatement(session, "INSERT INTO NOTES VALUES (?, ?)", 1L, "zdb runs in the application");
+var answer = Sessions.runStatement(session, "SELECT ID, NOTE FROM NOTES WHERE ID = ?", 1L);
+// answer.columnNames() -> [ID, NOTE], answer.rows() -> [[1, zdb runs in the application]]
+
+Sessions.closeSession(session);
+databases.stopDatabase(database);
+```
+
+`Databases` is in `airhacks.zdb.recovery.boundary`, `Sessions` in `airhacks.zdb.sessions.boundary`. A database started with a name instead of a path (`startDatabase("scratch")`) is in-memory. A JDBC URL also reaches a running database that was started this way.
+
+[`zdbDemo`](zdbDemo) is a runnable script with more statements.
+
 ## SQL subset
 
-The subset follows Derby. It includes the SQL:1999 and later statements that Derby supports, and Derby's own features such as indexes. A statement is kept when Derby supports it and its tests answer it, unless building it costs more than its use justifies. zdb does not support what Derby does not support, and conforming to a whole standard is not a goal.
+A statement is in the subset when Derby supports it and Derby's tests answer it, unless building it costs more than its use justifies. That covers the SQL:1999 and later statements that Derby supports, and Derby's own features such as indexes.
 
 The reference is Derby's tests: their recorded outputs and the results their test classes expect. The supported statements are not listed yet.
-
-## Example uses
-
-zdb suits any application that keeps its data in its own process:
-
-| Use | What zdb stores and answers |
-|---|---|
-| Agent memory | facts, decisions and notes an agent keeps across sessions; recalled with queries the agent writes itself |
-| Issue trackers | issues, their states, links and history; each change is one unit of work |
-| Search engines | documents and their index terms as tables; a search is a query over them |
 
 <!-- sbce:generated:start: projection of the specs; do not edit; `apply` regenerates from the system doc + per-BC package docs -->
 > Keep an application's relational data inside the application itself, defined, changed and queried in a small SQL subset, in isolated all-or-nothing units of work whose confirmed changes survive a crash.
@@ -103,9 +138,7 @@ An arrow reads "may call".
 
 ## Out of scope
 
-- SQL that Derby does not support, standard or not: conforming to a whole standard is not a goal.
-- SQL that none of Derby's tests answers: there is nothing to check zdb's answer against.
-- A Derby feature whose cost in building zdb outweighs its use: zdb stays small.
+- Conformance to a whole SQL standard: the subset is what Derby supports and tests, and zdb stays small.
 - Stored logic: procedures, functions and triggers are not supported; logic stays in the application.
 - Remote access: the only client is the application in whose process zdb runs.
 - Users and permissions: whoever runs the application may do everything.
@@ -123,65 +156,20 @@ All seven capabilities are implemented. Every spec statement has a test except t
 | `recovery` | R5.7 | a storage failure in the middle of a backup copy cannot be forced from a test |
 | `sessions` | R8.3 | removal of temporary tables at close cannot be observed until `rows` R9 is closed |
 
-Each open statement is listed in `test/<Capability>Pending.java`, which is outside the test run; run one directly to see its list.
+Run a `test/<Capability>Pending.java` file directly to see the open statements of its capability.
 
 Known limits:
 
 - zdb's answers and error codes follow Derby's sources and tests, but are not yet checked against a running Derby.
-- Every confirmation writes all rows of each changed table, and every question reads whole tables; zdb suits small data for now.
-- A JDBC request that zdb has no functionality for is rejected with `SQLFeatureNotSupportedException`: stored logic, rows that step backwards, foreign keys in the description of a database.
-- A whole number leaves a row as `BIGINT`, whatever the type of its column.
-
-## Use
-
-Put `zdb.jar` on the application's class path. Access is through JDBC or zdb's own sessions.
-
-### JDBC
-
-The address follows Derby's shape with zdb's prefix:
-
-| Address | Database |
-|---|---|
-| `jdbc:zdb:memory:<name>` | a database without storage under that name |
-| `jdbc:zdb:<place>` | a database at that place on host storage |
-| `…;create=true` | creates the database when it does not exist |
-
-- A connection starts the database when it is not running. Without `create=true`, a database that does not exist is rejected with Derby's error `XJ004`.
-- A database outlives its connections. When the application ends, zdb stops the databases that connections started; a database without storage is discarded.
-- All attributes except `create=true` are ignored, including `shutdown`, `user` and `password`.
-- A connection supports prepared statements, batches, transaction control (`setAutoCommit`, `commit`, `rollback`), savepoints and named cursors.
-- `getMetaData()` describes tables, columns, primary keys, indexes and schemas.
-- An error carries Derby's SQL state and text.
-
-`zdbJdbcDemo` is a runnable script with more statements.
-
-### Sessions
-
-The application starts a database, opens a session on it and sends statements:
-
-```java
-var databases = new Databases();
-var database = databases.startDatabase(Path.of("data")).running();
-var session = Sessions.openSession(database);
-
-Sessions.runStatement(session, "CREATE TABLE NOTES (ID INT NOT NULL PRIMARY KEY, NOTE VARCHAR(200))");
-Sessions.runStatement(session, "INSERT INTO NOTES VALUES (?, ?)", 1L, "zdb runs in the application");
-var answer = Sessions.runStatement(session, "SELECT ID, NOTE FROM NOTES WHERE ID = ?", 1L);
-// answer.columnNames() -> [ID, NOTE], answer.rows() -> [[1, zdb runs in the application]]
-
-Sessions.closeSession(session);
-databases.stopDatabase(database);
-```
-
-`Databases` is in `airhacks.zdb.recovery.boundary`, `Sessions` in `airhacks.zdb.sessions.boundary`. A database started with a name instead of a place (`startDatabase("scratch")`) keeps nothing on storage. `zdbDemo` is a runnable script with more statements.
-
-A connection address also reaches a database that the application started this way and has running.
+- Every commit writes all rows of each changed table, and every query scans whole tables; zdb suits small data for now.
+- Unsupported JDBC requests (stored logic, scrollable result sets, foreign-key metadata) are rejected with `SQLFeatureNotSupportedException`.
+- A query returns every integer value as `BIGINT`, whatever the declared type of its column.
 
 ## Conventions
 
 - `version.txt` holds the version as `YYYY.MM.DD.NN` without a trailing newline; `zbump` sets it in the same commit as the change.
 - A push to `main` builds the jar and publishes it as a GitHub release tagged `v<version>.<run number>`.
-- A spec statement without a test is listed in a `test/<Capability>Pending.java` file, never left out silently.
+- A spec statement without a test is listed in a `test/<Capability>Pending.java` file, which is outside the test run, never left out silently.
 
 ## Prerequisites
 
@@ -193,7 +181,7 @@ Java 25+, [zb](https://github.com/AdamBien/zb), [zunit](https://github.com/AdamB
 zb
 ```
 
-`zb` compiles the sources, packages `zbo/zdb.jar`, and runs the [zunit](https://github.com/AdamBien/zunit) tests as its post-build hook.
+`zb` compiles the sources, packages `zbo/zdb.jar`, and runs the zunit tests as its post-build hook.
 
 | | |
 |---|---|
