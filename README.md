@@ -169,6 +169,7 @@ Known limits:
 
 - `version.txt` holds the version as `YYYY.MM.DD.NN` without a trailing newline; `zbump` sets it in the same commit as the change.
 - A push to `main` builds the jar and publishes it as a GitHub release tagged `v<version>.<run number>`.
+- The manually started `Publish to Maven Central` workflow uploads `com.airhacks:zdb` in the version from `version.txt`; the upload is released in the Central Portal by hand.
 - A spec statement without a test is listed in a `test/<Capability>Pending.java` file, which is outside the test run, never left out silently.
 
 ## Prerequisites
