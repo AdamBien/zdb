@@ -170,3 +170,30 @@ python3 scripts/scenarios/ingestion_comparison.py --engines zdb \
 The base-row counts correspond to 7,000, 70,000, 350,000 and 700,000
 physical rows. This benchmark also exercises existing constraint scans; it is
 not a pure measurement of page storage.
+
+### External measurements in progress
+
+The following are completed samples so far, not a finished capacity
+comparison. The baseline and paged runs overlapped with each other and other
+work on a shared two-processor environment, so their times and RSS are not
+controlled comparisons. Java was 25.0.5.1; the configured budget was 4 GiB
+and heap 768 MiB. The runner reported an effective budget of 4,006,172,672
+bytes. Times are ingestion medians and ranges; RSS is sampled peak loading
+RSS. Rows/second is derived from the physical row count and load time.
+
+| Version and mode | Rows | Samples | Load seconds (range) | Rows/s median | Peak RSS MiB median (range) |
+|---|---:|---:|---:|---:|---:|
+| baseline, single transaction | 7,000 | 3 | 4.20 (4.17–4.25) | 1,665.2 | 605.4 (573.4–613.2) |
+| paged, single transaction | 7,000 | 3 | 11.44 (10.96–16.61) | 612.1 | 359.0 (325.1–443.5) |
+| baseline, incremental | 7,000 | 3 | 7.80 (5.37–8.53) | 897.4 | 604.6 (522.4–622.0) |
+| baseline, incremental | 70,000 | 1 | 629.82 | 111.1 | 874.2 |
+| paged, single transaction | 70,000 | 1 | 451.96 | 154.9 | 469.1 |
+
+The baseline single-transaction 70,000-row attempt failed with an
+`OutOfMemoryError` after the supervisor last observed 39,000 loaded rows;
+the runner stopped that mode's larger sizes. The paged 70,000-row
+single-transaction sample completed and validated, but its remaining
+repetitions and larger sizes are not yet reported here. The external runner
+does not provide Java heap, allocation, GC or undo-history metrics in these
+reports; those are not inferred from RSS. See the isolated workload and
+deterministic accounting above for the available measurements.
