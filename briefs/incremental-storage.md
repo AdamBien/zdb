@@ -104,6 +104,49 @@ Output includes elapsed time, calling-thread allocation, current heap, GC
 counts and time, and Linux process high-water RSS where available. It does not
 isolate undo bytes from other allocations or measure native allocation.
 
+### Isolated measurements
+
+The raw three-repetition samples are in
+`benchmarks/results/incremental-storage-isolated.txt`. These used Java
+25.0.5.1, a fixed 768 MiB heap and two available processors. The baseline
+jar was built from `0a5acd0827e43febedf0a5acb0977d91c2b33061`; the
+optimized jar contained this implementation. Other benchmark and test
+processes ran concurrently on the shared machine, so timing and RSS are
+noisy observations, not controlled speedup estimates.
+
+The following values are medians, with the time range in parentheses.
+Allocation is cumulative calling-thread allocation during the operations,
+not peak or retained memory, and includes SQL and JDBC work. RSS is the
+process high-water mark, including setup and the JVM. The raw samples also
+contain operation rates, post-ending heap use, GC counts and GC duration.
+Allocation rate can be calculated from allocation divided by operation time.
+
+| Rows and workload | Version | Operation ms (range) | Allocation MiB | Peak RSS MiB |
+|---|---|---:|---:|---:|
+| 1,000 batch, commit | baseline | 347.8 (304.1–433.8) | 24.5 | 150.4 |
+| 1,000 batch, commit | paged | 316.8 (269.6–363.8) | 19.1 | 156.0 |
+| 1,000 update, commit | baseline | 822.1 (808.2–997.4) | 462.7 | 381.5 |
+| 1,000 update, commit | paged | 1,300.2 (892.6–1,396.8) | 515.3 | 408.9 |
+| 1,000 delete, commit | baseline | 692.4 (607.6–734.7) | 369.5 | 326.0 |
+| 1,000 delete, commit | paged | 674.7 (632.8–734.3) | 267.9 | 258.0 |
+| 10,000 individual, commit | baseline | 2,099.6 (1,565.6–2,535.3) | 711.3 | 457.1 |
+| 10,000 individual, commit | paged | 788.2 (747.7–846.8) | 138.8 | 219.2 |
+| 10,000 individual, rollback | baseline | 1,715.5 (1,670.3–1,917.0) | 711.1 | 481.8 |
+| 10,000 individual, rollback | paged | 951.6 (791.5–998.6) | 138.8 | 206.6 |
+| 20,000 incremental, commit | baseline | 4,629.0 (3,991.0–6,086.9) | 2,560.7 | 857.4 |
+| 20,000 incremental, commit | paged | 1,077.4 (896.6–12,956.0) | 273.1 | 246.6 |
+| 100,000 individual, commit | paged | 3,229.1 (3,096.4–9,856.9) | 1,289.3 | 593.6 |
+| 100,000 individual, rollback | paged | 3,028.2 (2,769.0–3,210.7) | 1,291.3 | 590.7 |
+
+The 100,000-row cases succeeded with the fixed heap; cumulative allocation
+may exceed that heap as objects are reclaimed. No 100,000-row baseline
+sample was attempted after the 20,000-row individual baseline failed in the
+preliminary run. The deterministic counters establish bounded page copies
+and linear undo-record counts, but do not measure retained bytes. The 80%
+storage-and-undo-only allocation target remains unmeasured; the total-thread
+figures above cannot establish it. The update samples also show increased
+allocation, consistent with the remaining unindexed scans and adapter costs.
+
 The compatibility fixture was generated using
 `test/fixtures/GenerateBaseline.java` with the PR #2 reference jar. Its
 `zdb.log` SHA-256 is
