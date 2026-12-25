@@ -186,14 +186,15 @@ RSS. Rows/second is derived from the physical row count and load time.
 | baseline, single transaction | 7,000 | 3 | 4.20 (4.17–4.25) | 1,665.2 | 605.4 (573.4–613.2) |
 | paged, single transaction | 7,000 | 3 | 11.44 (10.96–16.61) | 612.1 | 359.0 (325.1–443.5) |
 | baseline, incremental | 7,000 | 3 | 7.80 (5.37–8.53) | 897.4 | 604.6 (522.4–622.0) |
-| baseline, incremental | 70,000 | 1 | 629.82 | 111.1 | 874.2 |
-| paged, single transaction | 70,000 | 1 | 451.96 | 154.9 | 469.1 |
+| baseline, incremental | 70,000 | 3 | 389.10 (386.86–629.82) | 179.9 | 874.2 (871.1–874.7) |
+| paged, single transaction | 70,000 | 3 | 456.14 (451.96–471.27) | 153.5 | 469.1 (453.4–519.2) |
 
 The baseline single-transaction 70,000-row attempt failed with an
 `OutOfMemoryError` after the supervisor last observed 39,000 loaded rows;
 the runner stopped that mode's larger sizes. The paged 70,000-row
-single-transaction sample completed and validated, but its remaining
-repetitions and larger sizes are not yet reported here. The external runner
+single-transaction samples all completed and validated, but larger sizes and
+the paged incremental mode are not yet reported here. The available raw
+capacity summaries are under `benchmarks/results/external-*.csv`. The external runner
 does not provide Java heap, allocation, GC or undo-history metrics in these
 reports; those are not inferred from RSS. See the isolated workload and
 deterministic accounting above for the available measurements.
