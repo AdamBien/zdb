@@ -275,10 +275,12 @@ The baseline single-transaction 70,000-row attempt failed with an
 the runner stopped that mode's larger sizes. The baseline incremental
 350,000-row attempt also failed with OOM, after the last observed 27,500
 rows, so the runner skipped its 700,000-row case. Its largest completed
-configured size was 70,000 rows. The paged 70,000-row
-single-transaction samples all completed and validated, but larger sizes and
-the paged incremental mode are not yet reported here. The available raw
-capacity summaries are under `benchmarks/results/external-*.csv`. The external runner
+configured size was 70,000 rows. The paged 70,000-row single-transaction
+samples all completed and validated. Its 350,000-row attempt reached the
+1,800-second child deadline after the supervisor last observed 53,500 loaded
+rows; the runner skipped its 700,000-row case. The paged incremental mode is
+still running. The available raw capacity summaries are under
+`benchmarks/results/external-*.csv`. The external runner
 does not provide Java heap, allocation, GC or undo-history metrics in these
 reports; those are not inferred from RSS. See the isolated workload and
 deterministic accounting above for the available measurements.
