@@ -1,6 +1,84 @@
 # Incremental transaction storage
 
-## Layout and ownership
+Start with the picture and example below. Follow a flow if you want to see
+what happens during a change or a commit. Read the later sections only when
+you need the storage details or measurements.
+
+## Layer 1: the big picture
+
+ZDB stores rows in small pages instead of making a new list of the whole table
+for every change. A transaction remembers individual changes so it can undo
+them. Readers continue using the last committed version until the writer
+commits.
+
+This is a map of the parts, not the order in which they run:
+
+```mermaid
+flowchart LR
+    app["Application"]
+    disk["Database file<br/>(persistent database only)"]
+    subgraph zdb["ZDB"]
+        session["JDBC and session"]
+        query["Queries"]
+        changes["Row changes and checks"]
+        storage["Paged row storage"]
+        tx["Transactions and undo"]
+        journal["Journal and recovery"]
+    end
+    app --> session
+    session --> query
+    session --> changes
+    session --> tx
+    query --> storage
+    changes --> storage
+    changes --> tx
+    tx --> journal
+    journal --> storage
+    journal --> disk
+```
+
+### A small example
+
+Suppose a committed table has two pages. A transaction changes a row on the
+second page. ZDB makes a private copy of that page the first time the writer
+changes it. The first page is still shared. Later changes use the writer's
+copy while it is needed; they do not create a new page for each statement.
+
+```mermaid
+flowchart LR
+    committed["Committed view"]
+    writer["Writer's view"]
+    shared["Page 1<br/>shared and unchanged"]
+    old["Page 2<br/>committed"]
+    edited["Page 2<br/>writer's copy"]
+    committed --> shared
+    writer --> shared
+    committed --> old
+    writer --> edited
+    old -.->|"copied on first change"| edited
+```
+
+Another connection still reads the committed pages. If the writer commits,
+new readers see the changed page; an existing reader can still use the old
+one. If the writer rolls back, the committed pages remain unchanged.
+
+## Layer 2: follow an operation
+
+| What you want to understand | Start here |
+|---|---|
+| Insert, update, or delete rows | [Change rows](storage-change-flow.md) |
+| Commit, roll back, or use a savepoint | [Finish a transaction](storage-transaction-flow.md) |
+| Why the old approach used more memory | [Starting-point analysis](incremental-storage-baseline.md) |
+| How much work and memory were measured | [Accounting and benchmarks](#layer-4-accounting-and-benchmarks) |
+
+Each flow shows the normal path first, then the important exceptions and
+links to the code. You can stop at the layer that answers your question. This
+follows the [Knowledge in Layers approach](https://medium.com/@rogeriorobetti/knowledge-in-layers-seeing-the-big-picture-with-ojps-simplified-flow-diagrams-5f877b79915c)
+and the [OJP flow-diagram conventions](https://github.com/Open-J-Proxy/ojp/blob/main/documents/designs/MAIN_FLOWS.md).
+
+## Layer 3: how the storage works
+
+### Pages and ownership
 
 Each table has a persistent radix directory of 256-slot on-heap pages. A page
 holds `Row` references; null slots are deleted rows. The committed directory
@@ -17,14 +95,15 @@ merges the writer's edited pages; gaps in the slot space do not require a
 row-by-row scan. The table directory is copied at publication, not at every
 statement.
 
-A row identifier combines the table's existing UUID and a monotonically
-allocated slot. Updates retain the identifier, duplicate rows have different
-slots, and dropped and recreated tables have different UUIDs. Slots are not
-reused during a table's lifetime, including after rollback. Identifiers are
-internal and need not survive recovery. Cursors retain identifiers, rather
-than identifying rows by their values.
+A row identifier combines the table's existing UUID and a slot number. For
+example, two rows both containing `5` have different slots, so a cursor can
+change the second row without changing the first. Updating a row keeps its
+identifier. Dropping and recreating a table gives it a different UUID, even
+when its name is the same. Slots are not reused during a table's lifetime,
+including after rollback. These identifiers are internal and need not survive
+recovery.
 
-## Statement and transaction lifecycle
+### Statement and transaction lifecycle
 
 A statement takes the existing single-writer role before reading its target.
 Its draft records only changed slots and exposes a logical view combining
@@ -38,9 +117,9 @@ reference and slot. The existing unit-of-work stack reverses actions for
 statement failure, savepoint rollback and full rollback. It clears undo
 actions on commit. Undo drops an edited page as soon as its contents once
 again match its committed base, so rolling back a savepoint does not retain
-newly empty pages unnecessarily. Automatic-number allocation remains separate and is not
-rolled back. Table removal is staged with the unit of work; a confirmed drop
-removes the table's pages from the committed directory.
+newly empty pages unnecessarily. Automatic-number allocation remains separate
+and is not rolled back. Table removal is staged with the unit of work; a
+confirmed drop removes the table's pages from the committed directory.
 
 The writer and its undo actions are confined to its session. Other sessions
 capture the committed schema and row directory together under a short
@@ -49,7 +128,7 @@ monitor. The journal write occurs before and outside the publication monitor.
 Read-only confirmations do not wait for the journal writer. A failed journal
 write leaves the writer open and does not publish its pages.
 
-## Reclamation and persistence
+### Reclamation and persistence
 
 Garbage collection reclaims obsolete pages and directory nodes once no
 committed view, reader, cursor, backup or active transaction references them.
@@ -63,7 +142,9 @@ Backup captures committed schema and row views together, and writes those views
 after releasing the confirmation monitor. Whole-table journal work at commit
 and recovery is deliberate and is not an incremental WAL.
 
-## Deterministic accounting
+## Layer 4: accounting and benchmarks
+
+### Deterministic accounting
 
 `StoredRows.statistics()` is intended for the writer or a quiescent database.
 It counts created/copied pages, copied page references, directory nodes,
@@ -83,7 +164,7 @@ quadratic over individual statements. Future exact indexes can map keys to
 table-scoped row identifiers; future encodings can replace `Row` page entries
 behind the logical view. Neither is implemented here.
 
-## Reproducing the isolated workload
+### Reproducing the isolated workload
 
 Build the chosen revision with `java -jar zb.jar`. Use its resulting
 `zbo/zdb.jar` as the class path and this branch's benchmark source for both
@@ -153,7 +234,7 @@ The compatibility fixture was generated using
 `750285302530a8471fec4b0743f5412dfe88c338961cc10e92d917d8d52f13a8`;
 `StorageRecoveryTest` copies the fixture before opening it.
 
-## External benchmark reproduction
+### External benchmark reproduction
 
 Build `rrobetti/java-embedded-db-benchmark` at
 `4306b500efee2c3ee05f21f3ace31da1e2cb11e5` with Java 25. Set `ZDB_JAR`
