@@ -267,8 +267,10 @@ RSS. Rows/second is derived from the physical row count and load time.
 | baseline, single transaction | 7,000 | 3 | 4.20 (4.17–4.25) | 1,665.2 | 605.4 (573.4–613.2) |
 | paged, single transaction | 7,000 | 3 | 11.44 (10.96–16.61) | 612.1 | 359.0 (325.1–443.5) |
 | baseline, incremental | 7,000 | 3 | 7.80 (5.37–8.53) | 897.4 | 604.6 (522.4–622.0) |
+| paged, incremental | 7,000 | 3 | 4.68 (4.59–4.79) | 1,494.7 | 354.5 (327.9–362.4) |
 | baseline, incremental | 70,000 | 3 | 389.10 (386.86–629.82) | 179.9 | 874.2 (871.1–874.7) |
 | paged, single transaction | 70,000 | 3 | 456.14 (451.96–471.27) | 153.5 | 469.1 (453.4–519.2) |
+| paged, incremental | 70,000 | 3 | 412.78 (405.67–415.09) | 169.6 | 380.8 (367.1–424.0) |
 
 The baseline single-transaction 70,000-row attempt failed with an
 `OutOfMemoryError` after the supervisor last observed 39,000 loaded rows;
@@ -278,8 +280,9 @@ rows, so the runner skipped its 700,000-row case. Its largest completed
 configured size was 70,000 rows. The paged 70,000-row single-transaction
 samples all completed and validated. Its 350,000-row attempt reached the
 1,800-second child deadline after the supervisor last observed 53,500 loaded
-rows; the runner skipped its 700,000-row case. The paged incremental mode is
-still running. The available raw capacity summaries are under
+rows; the runner skipped its 700,000-row case. All paged incremental samples
+through 70,000 rows completed and validated; its 350,000-row attempt is still
+running. The available raw capacity summaries are under
 `benchmarks/results/external-*.csv`. The external runner
 does not provide Java heap, allocation, GC or undo-history metrics in these
 reports; those are not inferred from RSS. See the isolated workload and
