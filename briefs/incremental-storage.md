@@ -33,7 +33,7 @@ flowchart LR
     changes --> storage
     changes --> tx
     tx --> journal
-    journal --> storage
+    storage <-->|"capture and restore"| journal
     journal --> disk
 ```
 
