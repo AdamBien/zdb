@@ -4,6 +4,7 @@ import static airhacks.zdb.transactions.Requirement.Rn.*;
 import java.util.Optional;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.Supplier;
 import airhacks.zdb.transactions.Requirement;
 import airhacks.zdb.transactions.control.Rejection.Reason;
 import airhacks.zdb.transactions.entity.Savepoint;
@@ -25,6 +26,10 @@ public class Session {
 
     public Optional<UnitOfWork> unit() {
         return Optional.ofNullable(this.unit);
+    }
+
+    public <T> T capture(Supplier<T> reading) {
+        return this.runningWork.betweenPublications(reading);
     }
 
     public void run(Consumer<UnitOfWork> statement) {

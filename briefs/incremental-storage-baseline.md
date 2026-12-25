@@ -80,5 +80,5 @@ retained history, GC, allocation rates, larger cases and the external benchmark
 were not measured. These preliminary results are not a baseline comparison
 with an optimized implementation.
 
-Paged storage, incremental undo, accounting, the remaining required regression
-tests and the post-implementation benchmarks remain unimplemented.
+At this baseline revision, paged storage, incremental undo and accounting were
+not implemented; see `incremental-storage.md` for the subsequent design.

@@ -8,6 +8,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
+import java.util.function.BiConsumer;
 import airhacks.zdb.schema.control.Rejection.Reason;
 import airhacks.zdb.schema.entity.Column;
 import airhacks.zdb.schema.entity.Constraint;
@@ -31,8 +32,10 @@ public class Definitions {
     Map<String, Schema> schemas = new LinkedHashMap<>();
     long generatedNames;
     volatile Map<String, Schema> confirmed;
+    volatile long confirmedGeneratedNames;
     volatile UnitOfWork writer;
     volatile ExistingRows existingRows = (_, _, _, _) -> {};
+    volatile BiConsumer<UnitOfWork, String> removedRows = (_, _) -> {};
 
     public Definitions() {
         var builtIn = new Schema(BUILT_IN_SCHEMA);
@@ -42,9 +45,11 @@ public class Definitions {
         this.confirmed = snapshot();
     }
 
-    Definitions(Map<String, Schema> schemas) {
+    Definitions(Map<String, Schema> schemas, long generatedNames) {
         this.schemas = schemas;
         this.confirmed = schemas;
+        this.generatedNames = generatedNames;
+        this.confirmedGeneratedNames = generatedNames;
     }
 
     /// True while the unit of work has unfinished changes of the definitions.
@@ -61,6 +66,7 @@ public class Definitions {
         restored.forEach(schema -> this.schemas.put(schema.name(), schema));
         this.generatedNames = generatedNames;
         this.confirmed = snapshot();
+        this.confirmedGeneratedNames = generatedNames;
     }
 
     /// The unit of work first takes the writer role, so the earlier state it saves is the confirmed one.
@@ -76,15 +82,16 @@ public class Definitions {
 
     void publish() {
         this.confirmed = snapshot();
+        this.confirmedGeneratedNames = this.generatedNames;
         this.writer = null;
     }
 
     /// The definitions as a unit of work sees them: its own unfinished changes, and of other units of work only the confirmed ones.
     public Definitions seenBy(UnitOfWork viewer) {
-        if (this.writer == viewer) {
+        if (viewer != null && this.writer == viewer) {
             return this;
         }
-        return new Definitions(this.confirmed);
+        return new Definitions(this.confirmed, this.confirmedGeneratedNames);
     }
 
     Map<String, Schema> snapshot() {
@@ -324,6 +331,11 @@ public class Definitions {
         this.existingRows = existingRows;
     }
 
+    /// Lets row storage discard a table only if the schema removal is confirmed.
+    public void discardRemovedRowsWith(BiConsumer<UnitOfWork, String> removedRows) {
+        this.removedRows = removedRows;
+    }
+
     static void columnExists(Schema schema, Table table, String column) {
         throw Reason.ALREADY_IN.of("Column", column, TABLE_OR_VIEW, quoted(schema, table.name()));
     }
@@ -435,6 +447,7 @@ public class Definitions {
         table.keys().forEach(key -> rejectReferencedKey(schema, table, key, true));
         changing(unit);
         schema.tables().remove(tableName);
+        this.removedRows.accept(unit, table.id());
     }
 
     void rejectRelyingView(Schema schema, String relationName, String operation) {

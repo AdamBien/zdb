@@ -166,6 +166,10 @@ Known limits:
 - Unsupported JDBC requests (stored logic, scrollable result sets, foreign-key metadata) are rejected with `SQLFeatureNotSupportedException`.
 - A query returns every integer value as `BIGINT`, whatever the declared type of its column.
 
+Transaction storage uses copy-on-write pages and incremental undo; its ownership,
+recovery and remaining constraint-scan costs are described in
+[`briefs/incremental-storage.md`](briefs/incremental-storage.md).
+
 ## Conventions
 
 - `version.txt` holds the version as `YYYY.MM.DD.NN` without a trailing newline; `zbump` sets it in the same commit as the change.

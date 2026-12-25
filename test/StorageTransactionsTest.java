@@ -1,8 +1,11 @@
 import module java.sql;
+import airhacks.zdb.recovery.control.RunningDatabases;
+import airhacks.zdb.recovery.entity.Database;
 
 void main() throws Exception {
     try (var writer = DriverManager.getConnection("jdbc:zdb:memory:storage-transactions;create=true");
             var reader = DriverManager.getConnection("jdbc:zdb:memory:storage-transactions")) {
+        var stored = RunningDatabases.find(Database.named("storage-transactions")).orElseThrow().storedRows();
         run(writer, "CREATE TABLE T (ID INT NOT NULL PRIMARY KEY, V INT, CONSTRAINT POSITIVE CHECK (V > 0))");
         run(writer, "CREATE TABLE D (V INT)");
         run(writer, "INSERT INTO T VALUES (1, 10), (2, 20)");
@@ -27,9 +30,15 @@ void main() throws Exception {
         equal("first savepoint restores updates and deletes", "[[1, 10], [2, 20], [3, 30]]", rows(writer, "SELECT ID, V FROM T ORDER BY ID"));
         equal("first savepoint restores other table", "[[5], [5]]", rows(writer, "SELECT V FROM D ORDER BY V"));
 
+        var beforeFailure = stored.statistics();
         rejects(writer, "INSERT INTO T VALUES (4, 40), (1, 50)", "23505");
+        rejects(writer, "INSERT INTO T SELECT ID, V FROM T WHERE ID >= 2", "23505");
         rejects(writer, "UPDATE T SET ID = 1 WHERE ID = 2", "23505");
         rejects(writer, "UPDATE T SET V = -1", "23513");
+        var afterFailure = stored.statistics();
+        equal("failed statements retain undo position", beforeFailure.undoRecords(), afterFailure.undoRecords());
+        equal("failed statements retain undo payload", beforeFailure.undoPayloadRows(), afterFailure.undoPayloadRows());
+        equal("failed statements retain page versions", beforeFailure.retainedPageVersions(), afterFailure.retainedPageVersions());
         equal("failed statements preserve earlier work", "[[1, 10], [2, 20], [3, 30]]", rows(writer, "SELECT ID, V FROM T ORDER BY ID"));
         run(writer, "INSERT INTO T VALUES (4, 40)");
         writer.commit();
@@ -49,10 +58,17 @@ void main() throws Exception {
         writer.commit();
         run(writer, "INSERT INTO P VALUES (3)");
         rejects(writer, "INSERT INTO C VALUES (30, 99)", "23503");
+        rejects(writer, "DELETE FROM C WHERE ID = 20", "23503");
         rejects(writer, "DELETE FROM P", "23503");
         equal("failed cascade preserves parents and earlier work", "[[1], [2], [3]]", rows(writer, "SELECT ID FROM P ORDER BY ID"));
         equal("failed cascade preserves children", "[[10, 1], [20, 2]]", rows(writer, "SELECT ID, P FROM C ORDER BY ID"));
         equal("failed cascade preserves references", "[[20]]", rows(writer, "SELECT C FROM G"));
+        writer.rollback();
+        run(writer, "CREATE TABLE Q (V INT, W INT)");
+        run(writer, "INSERT INTO Q VALUES (1, 0), (2, 0), (3, 0)");
+        run(writer, "UPDATE Q SET V = V + 10, W = (SELECT MAX(V) FROM Q)");
+        equal("subqueries see the pre-statement table", "[[11, 3], [12, 3], [13, 3]]",
+                rows(writer, "SELECT V, W FROM Q ORDER BY V"));
         writer.rollback();
     }
 }
