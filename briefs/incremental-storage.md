@@ -252,10 +252,10 @@ The base-row counts correspond to 7,000, 70,000, 350,000 and 700,000
 physical rows. This benchmark also exercises existing constraint scans; it is
 not a pure measurement of page storage.
 
-### External measurements in progress
+### External measurements
 
-The following are completed samples so far, not a finished capacity
-comparison. The baseline and paged runs overlapped with each other and other
+The following are completed samples, not a complete capacity comparison.
+The baseline and paged runs overlapped with each other and other
 work on a shared two-processor environment, so their times and RSS are not
 controlled comparisons. Java was 25.0.5.1; the configured budget was 4 GiB
 and heap 768 MiB. The runner reported an effective budget of 4,006,172,672
@@ -281,8 +281,11 @@ configured size was 70,000 rows. The paged 70,000-row single-transaction
 samples all completed and validated. Its 350,000-row attempt reached the
 1,800-second child deadline after the supervisor last observed 53,500 loaded
 rows; the runner skipped its 700,000-row case. All paged incremental samples
-through 70,000 rows completed and validated; its 350,000-row attempt is still
-running. The available raw capacity summaries are under
+through 70,000 rows completed and validated. Its first 350,000-row attempt
+also reached the 1,800-second deadline, after the supervisor last observed
+56,500 loaded rows. The runner did not attempt further repetitions at that
+size or the 700,000-row case. The largest completed paged size in both modes
+was 70,000 rows. The available raw capacity summaries are under
 `benchmarks/results/external-*.csv`. The external runner
 does not provide Java heap, allocation, GC or undo-history metrics in these
 reports; those are not inferred from RSS. See the isolated workload and
