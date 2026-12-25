@@ -191,7 +191,10 @@ RSS. Rows/second is derived from the physical row count and load time.
 
 The baseline single-transaction 70,000-row attempt failed with an
 `OutOfMemoryError` after the supervisor last observed 39,000 loaded rows;
-the runner stopped that mode's larger sizes. The paged 70,000-row
+the runner stopped that mode's larger sizes. The baseline incremental
+350,000-row attempt also failed with OOM, after the last observed 27,500
+rows, so the runner skipped its 700,000-row case. Its largest completed
+configured size was 70,000 rows. The paged 70,000-row
 single-transaction samples all completed and validated, but larger sizes and
 the paged incremental mode are not yet reported here. The available raw
 capacity summaries are under `benchmarks/results/external-*.csv`. The external runner
