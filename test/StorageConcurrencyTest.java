@@ -5,9 +5,11 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicReference;
+import airhacks.zdb.query.boundary.QueryStatements;
 import airhacks.zdb.recovery.boundary.Databases;
 import airhacks.zdb.schema.control.Rejection;
 import airhacks.zdb.transactions.control.RunningWork;
+import airhacks.zdb.transactions.control.Session;
 
 void main() throws Exception {
     var databases = new Databases();
@@ -117,6 +119,55 @@ void main() throws Exception {
         oldView.entries().forEach(entry -> old.add((Long) entry.row().value(0)));
         equal(List.of(4L, 3L), old);
         equal("[[4], [8]]", rows(reader, "SELECT V FROM T ORDER BY V"));
+
+        var cursorSession = new Session(running.work());
+        cursorSession.chooseConfirmation(false);
+        var cursors = new QueryStatements(cursorSession, running.definitions(), running.storedRows());
+        run(writer, "UPDATE T SET V = 11 WHERE V = 4");
+        var cursorStarted = new CountDownLatch(1);
+        var cursorThread = new AtomicReference<Thread>();
+        var opened = executor.submit(() -> {
+            cursorThread.set(Thread.currentThread());
+            cursorStarted.countDown();
+            cursors.openCursor("C", "SELECT V FROM T WHERE V = ? FOR UPDATE", 11);
+            return null;
+        });
+        try {
+            reached(cursorStarted);
+            awaitWriterWait(cursorThread.get(), opened);
+            writer.commit();
+            opened.get(5, TimeUnit.SECONDS);
+            equal(List.of(11L), cursors.stepCursor("C").orElseThrow());
+            equal(true, cursorSession.unit().orElseThrow().holdsWriterRole());
+        } finally {
+            writer.rollback();
+            cursorSession.undo();
+        }
+
+        run(writer, "UPDATE T SET V = 12 WHERE V = 11");
+        try (var jdbcCursor = reader.createStatement()) {
+            jdbcCursor.setCursorName("JDBC_CURSOR");
+            var jdbcStarted = new CountDownLatch(1);
+            var jdbcThread = new AtomicReference<Thread>();
+            var jdbcOpened = executor.submit(() -> {
+                jdbcThread.set(Thread.currentThread());
+                jdbcStarted.countDown();
+                return jdbcCursor.executeQuery("SELECT V FROM T WHERE 10 / (V - 11) > 0 FOR UPDATE");
+            });
+            try {
+                reached(jdbcStarted);
+                awaitWriterWait(jdbcThread.get(), jdbcOpened);
+                writer.commit();
+                try (var result = jdbcOpened.get(5, TimeUnit.SECONDS)) {
+                    equal(true, result.next());
+                    equal(12L, result.getLong(1));
+                    equal(false, result.next());
+                }
+            } finally {
+                writer.rollback();
+                reader.rollback();
+            }
+        }
     } finally {
         databases.stopDatabase(running);
     }
@@ -179,23 +230,27 @@ void afterRollback(Connection writer, Connection other, java.util.concurrent.Exe
     });
     try {
         reached(started);
-        var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
-        while (Arrays.stream(thread.get().getStackTrace())
-                .noneMatch(frame -> frame.getClassName().equals(RunningWork.class.getName())
-                        && frame.getMethodName().equals("waitUpTo"))) {
-            if (result.isDone()) {
-                result.get();
-                throw new AssertionError("DDL completed before the writer released its role");
-            }
-            if (System.nanoTime() >= deadline) {
-                throw new AssertionError("DDL did not wait for the writer");
-            }
-            Thread.sleep(5);
-        }
+        awaitWriterWait(thread.get(), result);
     } finally {
         writer.rollback();
     }
     result.get(5, TimeUnit.SECONDS);
+}
+
+void awaitWriterWait(Thread thread, java.util.concurrent.Future<?> result) throws Exception {
+    var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+    while (Arrays.stream(thread.getStackTrace())
+            .noneMatch(frame -> frame.getClassName().equals(RunningWork.class.getName())
+                    && frame.getMethodName().equals("waitUpTo"))) {
+        if (result.isDone()) {
+            result.get();
+            throw new AssertionError("operation completed before the writer released its role");
+        }
+        if (System.nanoTime() >= deadline) {
+            throw new AssertionError("operation did not wait for the writer");
+        }
+        Thread.sleep(5);
+    }
 }
 
 void contention() throws Exception {
