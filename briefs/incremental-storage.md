@@ -99,12 +99,15 @@ row has a table-scoped internal ID, so identical row values remain distinct.
 
 ### How a page is found
 
-Each table has a directory that maps page numbers to pages. An internal row
-ID contains the table ID and a slot number. Divide the slot number by 256 to
-get the page number; the remainder is its position on that page. For
-example, slot 260 is on page 1 at position 4 (counting from zero). The
-directory leads to page 1. A writer checks its edited pages first and uses
-the committed directory if it has no edited copy.
+Each table has a page directory: an in-memory lookup structure that links
+page numbers to pages, like a table of contents. It is not a folder or file
+on disk. ZDB follows the links in the directory to find a page.
+
+An internal row ID contains the table ID and a slot number. Divide the slot
+number by 256 to get the page number; the remainder is its position on that
+page. For example, slot 260 is on page 1 at position 4 (counting from zero).
+The directory leads to page 1. A writer checks its edited pages first and
+uses the committed directory if it has no edited copy.
 
 An SQL value such as `id = 260` is **not** the internal slot number. Today,
 ordinary `SELECT` and `UPDATE` find matching rows by visiting the table's
