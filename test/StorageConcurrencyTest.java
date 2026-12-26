@@ -176,6 +176,55 @@ void main() throws Exception {
     contention();
     ddlAfterRollback();
     failedWriterWakesWaiter();
+    failedWriterWaitsForConfirmation();
+}
+
+void failedWriterWaitsForConfirmation() throws Exception {
+    var work = new RunningWork();
+    var definitions = new Definitions();
+    var schema = new SchemaStatements(definitions);
+    var session = new Session(work);
+    session.chooseConfirmation(false);
+    var entered = new CountDownLatch(1);
+    var finish = new CountDownLatch(1);
+    var changed = new CountDownLatch(1);
+    try (var executor = Executors.newFixedThreadPool(2)) {
+        var snapshot = executor.submit(() -> work.betweenConfirmations(() -> {
+            entered.countDown();
+            await(finish);
+            return null;
+        }));
+        reached(entered);
+        var failed = executor.submit(() -> {
+            try {
+                session.run(unit -> {
+                    schema.defineTable(unit, "CREATE TABLE S.A (V INT)");
+                    changed.countDown();
+                    throw new IllegalStateException("statement failed");
+                });
+            } catch (IllegalStateException expected) {
+                equal("statement failed", expected.getMessage());
+                return null;
+            }
+            throw new AssertionError("statement succeeded");
+        });
+        try {
+            reached(changed);
+            try {
+                failed.get(200, TimeUnit.MILLISECONDS);
+                throw new AssertionError("cleanup overlapped a confirmation snapshot");
+            } catch (TimeoutException expected) {
+            }
+        } finally {
+            finish.countDown();
+        }
+        snapshot.get(5, TimeUnit.SECONDS);
+        failed.get(5, TimeUnit.SECONDS);
+        equal(true, work.writer().isEmpty());
+    } finally {
+        finish.countDown();
+        session.undo();
+    }
 }
 
 void failedWriterWakesWaiter() throws Exception {

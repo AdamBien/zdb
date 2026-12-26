@@ -67,10 +67,7 @@ public class Session {
         }
         this.unit.undoTo(position);
         if (!heldWriter && this.unit.holdsWriterRole()) {
-            synchronized (this.runningWork.publication) {
-                this.unit.endActionsFrom(endPosition);
-            }
-            this.runningWork.releaseWriterRole(this.unit);
+            this.runningWork.releaseAfterFailure(this.unit, endPosition);
         }
         statementEnded();
     }

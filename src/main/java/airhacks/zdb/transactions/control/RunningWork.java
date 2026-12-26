@@ -92,6 +92,15 @@ public class RunningWork {
         }
     }
 
+    void releaseAfterFailure(UnitOfWork unit, int endPosition) {
+        synchronized (this.confirmation) {
+            synchronized (this.publication) {
+                unit.endActionsFrom(endPosition);
+            }
+            releaseWriterRole(unit);
+        }
+    }
+
     /// Undoes every unfinished unit of work; from then on a statement is rejected as Derby rejects one on an ended connection.
     public void stop() {
         this.stopped = true;
