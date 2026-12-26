@@ -1,10 +1,13 @@
 import java.sql.Connection;
 import java.sql.DriverManager;
-import java.sql.ResultSet;
+import java.math.BigDecimal;
+import java.sql.Date;
 
 void main() throws Exception {
     try (Connection connection = DriverManager.getConnection("jdbc:zdb:memory:physical-index-test;create=true");
-            var statement = connection.createStatement()) {
+            var statement = connection.createStatement();
+            Connection reader = DriverManager.getConnection("jdbc:zdb:memory:physical-index-test;create=true");
+            var readerStatement = reader.createStatement()) {
         statement.executeUpdate("CREATE TABLE T (A INT, B INT, C INT)");
         statement.executeUpdate("CREATE INDEX I_FIRST ON T (A)");
         statement.executeUpdate("CREATE INDEX I_LAST ON T (C)");
@@ -25,12 +28,55 @@ void main() throws Exception {
             assert found.next() && found.getInt(1) == 11;
             assert !found.next();
         }
+        try (var found = statement.executeQuery("SELECT C FROM T WHERE C >= 100 AND C <= 200 ORDER BY C")) {
+            assert found.next() && found.getInt(1) == 100;
+            assert found.next() && found.getInt(1) == 200;
+            assert !found.next();
+        }
 
+        connection.setAutoCommit(false);
         equal("indexed update", 1, statement.executeUpdate("UPDATE T SET C = 400 WHERE A = 2"));
+        try (var found = readerStatement.executeQuery("SELECT COUNT(*) FROM T WHERE C = 400")) {
+            found.next();
+            equal("reader cannot see uncommitted index/row", 0, found.getLong(1));
+        }
+        connection.commit();
+        try (var found = readerStatement.executeQuery("SELECT COUNT(*) FROM T WHERE C = 400")) {
+            found.next();
+            equal("reader sees committed index/row", 1, found.getLong(1));
+        }
         equal("indexed delete", 1, statement.executeUpdate("DELETE FROM T WHERE C = 400"));
         try (var found = statement.executeQuery("SELECT COUNT(*) FROM T")) {
             found.next();
             equal("remaining rows", 2L, found.getLong(1));
+        }
+        statement.executeUpdate("CREATE TABLE N (V DECIMAL(10,2))");
+        statement.executeUpdate("CREATE INDEX N_I ON N (V)");
+        statement.executeUpdate("INSERT INTO N VALUES (1.20)");
+        try (var query = connection.prepareStatement("SELECT COUNT(*) FROM N WHERE V = ?")) {
+            query.setBigDecimal(1, new BigDecimal("1.2000"));
+            try (var found = query.executeQuery()) {
+                found.next();
+                equal("decimal scale equality", 1L, found.getLong(1));
+            }
+        }
+        statement.executeUpdate("CREATE TABLE S (V VARCHAR(20))");
+        statement.executeUpdate("CREATE INDEX S_I ON S (V)");
+        statement.executeUpdate("INSERT INTO S VALUES ('alpha')");
+        equal("trailing-space equality", 1,
+                statement.executeUpdate("UPDATE S SET V = 'beta' WHERE V = 'alpha   '"));
+        statement.executeUpdate("CREATE TABLE D (V DATE)");
+        statement.executeUpdate("CREATE INDEX D_I ON D (V)");
+        try (var insert = connection.prepareStatement("INSERT INTO D VALUES (?)");
+                var query = connection.prepareStatement("SELECT COUNT(*) FROM D WHERE V = ?")) {
+            var date = Date.valueOf("2020-01-02");
+            insert.setDate(1, date);
+            insert.executeUpdate();
+            query.setDate(1, date);
+            try (var found = query.executeQuery()) {
+                found.next();
+                equal("prepared date equality", 1L, found.getLong(1));
+            }
         }
     }
 }

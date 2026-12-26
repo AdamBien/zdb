@@ -7,6 +7,7 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.IdentityHashMap;
+import java.util.HashSet;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -606,13 +607,26 @@ public class Answering {
         var indexed = condition == null ? null
                 : this.storedRows.indexedRows(table, this.unit, condition, this.calculation.parameters());
         if (indexed != null) {
-            var candidates = indexed.stream()
+            var ordered = hintedColumns(named, table)
+                    .map(columns -> this.storedRows.hintedRows(table, this.unit, columns))
+                    .orElse(null);
+            var ids = ordered == null ? indexed : ordered.stream()
+                    .filter(new HashSet<>(indexed)::contains).toList();
+            var candidates = ids.stream()
                     .map(id -> this.storedRows.get(id, this.unit))
                     .filter(Objects::nonNull)
                     .map(Row::values)
                     .toList();
-            return hintedColumns(named, table).map(columns -> throughIndex(candidates, table, columns)).orElse(candidates);
+            return candidates;
         }
+        var hinted = hintedColumns(named, table)
+                .map(columns -> this.storedRows.hintedRows(table, this.unit, columns))
+                .orElse(null);
+        if (hinted != null) {
+            return hinted.stream().map(id -> this.storedRows.get(id, this.unit))
+                    .filter(Objects::nonNull).map(Row::values).toList();
+        }
+        this.storedRows.fullTableScan(table, this.unit);
         var stored = this.storedRows.of(table, this.unit);
         List<List<Object>> rows = new AbstractList<>() {
             public int size() {

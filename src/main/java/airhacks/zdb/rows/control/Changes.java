@@ -188,7 +188,10 @@ public class Changes {
 
         Iterable<RowStorage.Entry> indexedEntries(Target target, Expression condition) {
             var ids = this.answering.indexedRows(target.table(), condition);
-            if (ids == null) return table(target).entries();
+            if (ids == null) {
+                Changes.this.stored.fullTableScan(target.table(), this.unit);
+                return table(target).entries();
+            }
             return () -> ids.stream()
                     .map(id -> new RowStorage.Entry(id.slot(), table(target).get(id.slot())))
                     .filter(entry -> entry.row() != null)

@@ -93,6 +93,13 @@ indexes. Peak RSS, retained index memory, allocations, GC, and the 100,000
 constrained-row heap target remain unmeasured. The earlier paging measurements
 above are not evidence of constraint-index speedup.
 
+The physical query-index changes in this branch have not been benchmarked
+against PR #4. In particular, the retained-memory overhead of the ordered
+TreeMap view (including its duplicate row-ID references beside the exact
+constraint map), insertion throughput, lookup latency, range traversal,
+allocation, GC, and snapshot retention have not been measured. No performance
+improvement is claimed from the functional and operation-count tests.
+
 Unmet work includes randomized differential testing; the full matrix for
 type/equality edges, transactional DDL, recovery, savepoints, and concurrency;
 and counters for hash collisions/resizing and index undo. Existing tests cover

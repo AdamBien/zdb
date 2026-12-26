@@ -27,6 +27,7 @@ public class StoredRows {
     Set<String> dropped = new HashSet<>();
     Map<String, Long> nextSlots = new HashMap<>();
     volatile UnitOfWork writer;
+    volatile UnitOfWork indexWriter;
     Map<String, Long> lastNumbers = new HashMap<>();
     volatile Definitions definitions;
     long createdPages;
@@ -36,6 +37,8 @@ public class StoredRows {
     long undoRecords;
     long undoPayloadRows;
     long fullTableMaterializations;
+    long fullTableScans;
+    long rowsExamined;
     ConstraintIndexes constraintIndexes = new ConstraintIndexes();
 
     /// Slot numbers are scoped by the table's non-reusable identifier.
@@ -54,7 +57,8 @@ public class StoredRows {
             int committedTables, int allocatedTableIds, long exactKeyLookups, long exactKeyInsertions,
             long exactKeyRemovals, long constraintIndexRebuilds, long checkEvaluations, long reverseRowsVisited,
             long indexReconciliations, long reconciliationTables, long reconciliationConstraints,
-            long relationshipVisits, long deltaEntriesExamined) {
+            long relationshipVisits, long deltaEntriesExamined, long physicalIndexLookups,
+            long candidateRowIds, long fullTableScans, long rowsExamined) {
     }
 
     public StoredRows() {
@@ -96,7 +100,9 @@ public class StoredRows {
                 this.constraintIndexes.rebuilds, this.constraintIndexes.checkEvaluations,
                 this.constraintIndexes.reverseRowsVisited, this.constraintIndexes.reconciliations,
                 this.constraintIndexes.reconciliationTables, this.constraintIndexes.reconciliationConstraints,
-                this.constraintIndexes.relationshipVisits, this.constraintIndexes.deltaEntries);
+                this.constraintIndexes.relationshipVisits, this.constraintIndexes.deltaEntries,
+                this.constraintIndexes.queryIndexLookups, this.constraintIndexes.candidateRowIds,
+                this.fullTableScans, this.rowsExamined);
     }
 
     public synchronized void follow(Definitions definitions) {
@@ -113,6 +119,7 @@ public class StoredRows {
     }
 
     void reconcileConstraintIndexes(UnitOfWork unit, Definitions definitions) {
+        if (unit != null) markIndexWriter(unit);
         this.constraintIndexes.reconcile(definitions, this, unit);
     }
 
@@ -121,7 +128,16 @@ public class StoredRows {
     }
 
     void applyConstraintDelta(UnitOfWork unit, Table table, List<ConstraintIndexes.Change> changes) {
+        markIndexWriter(unit);
         this.constraintIndexes.apply(unit, table, changes);
+    }
+
+    void markIndexWriter(UnitOfWork unit) {
+        if (this.indexWriter == unit) return;
+        this.indexWriter = unit;
+        unit.onEnd(() -> {
+            if (this.indexWriter == unit) this.indexWriter = null;
+        });
     }
 
     RowId exactOwner(String indexId, List<Object> key) {
@@ -174,6 +190,7 @@ public class StoredRows {
 
     /// Returns candidate stable row IDs for one safe physical-index predicate, or null when no index applies.
     public List<RowId> indexedRows(Table table, UnitOfWork viewer, Expression condition, List<Object> parameters) {
+        if (this.indexWriter != null && this.indexWriter != viewer) return null;
         var ids = this.constraintIndexes.search(table, condition, parameters);
         if (ids == null) return null;
         return ids.stream()
@@ -182,8 +199,14 @@ public class StoredRows {
                 .toList();
     }
 
+    public void fullTableScan(Table table, UnitOfWork viewer) {
+        this.fullTableScans++;
+        this.rowsExamined += view(table, viewer).size();
+    }
+
     /// Returns stable row IDs in the declared order for an existing index hint.
-    public List<RowId> hintedRows(Table table, List<String> columns) {
+    public List<RowId> hintedRows(Table table, UnitOfWork viewer, List<String> columns) {
+        if (this.indexWriter != null && this.indexWriter != viewer) return null;
         var positions = columns.stream().map(column -> table.position(column) - 1).toList();
         for (var spec : ConstraintIndexes.specs(table)) {
             if (!spec.positions().equals(positions)) continue;

@@ -88,6 +88,8 @@ final class ConstraintIndexes {
     long reconciliationConstraints;
     long relationshipVisits;
     long deltaEntries;
+    long queryIndexLookups;
+    long candidateRowIds;
 
     ConstraintIndexes copy() {
         var copy = new ConstraintIndexes();
@@ -124,6 +126,8 @@ final class ConstraintIndexes {
         copy.reconciliationConstraints = this.reconciliationConstraints;
         copy.relationshipVisits = this.relationshipVisits;
         copy.deltaEntries = this.deltaEntries;
+        copy.queryIndexLookups = this.queryIndexLookups;
+        copy.candidateRowIds = this.candidateRowIds;
         return copy;
     }
 
@@ -494,6 +498,7 @@ final class ConstraintIndexes {
             if (exact != null) {
                 var index = indexes.get(spec.id());
                 if (index == null) continue;
+                if (!comparableBounds(index, exact)) return null;
                 var result = new HashSet<StoredRows.RowId>();
                 for (var entry : index.ordered.tailMap(exact, true).entrySet()) {
                     var prefix = entry.getKey().subList(0, Math.min(entry.getKey().size(), exact.size()));
@@ -501,12 +506,16 @@ final class ConstraintIndexes {
                     else if (compareIndexKeys(entry.getKey(), exact) > 0) break;
                 }
                 lookups++;
+                queryIndexLookups++;
+                candidateRowIds += result.size();
                 return List.copyOf(result);
             }
             var range = rangeBounds(spec, table, condition, parameters);
             if (range != null) {
                 var index = indexes.get(spec.id());
                 if (index == null) continue;
+                if ((range.low != null && !comparableBounds(index, range.low.key()))
+                        || (range.high != null && !comparableBounds(index, range.high.key()))) return null;
                 var lowEntry = range.low == null ? index.ordered.firstEntry()
                         : index.ordered.ceilingEntry(range.low.key);
                 var highEntry = range.high == null ? index.ordered.lastEntry()
@@ -517,10 +526,25 @@ final class ConstraintIndexes {
                 var result = new HashSet<StoredRows.RowId>();
                 sub.forEach((key, rows) -> result.addAll(rows));
                 lookups++;
+                queryIndexLookups++;
+                candidateRowIds += result.size();
                 return List.copyOf(result);
             }
         }
         return null;
+    }
+
+    static boolean comparableBounds(ExactIndex index, List<Object> bound) {
+        if (index.ordered.isEmpty()) return true;
+        var first = index.ordered.firstKey();
+        for (var position = 0; position < Math.min(first.size(), bound.size()); position++) {
+            try {
+                ValueOrder.compare(first.get(position), bound.get(position));
+            } catch (RuntimeException _) {
+                return false;
+            }
+        }
+        return true;
     }
 
     List<Object> exactPrefix(Spec spec, Table table, Expression condition, List<Object> parameters) {
@@ -556,6 +580,13 @@ final class ConstraintIndexes {
     }
 
     Range rangeBounds(Spec spec, Table table, Expression condition, List<Object> parameters) {
+        if (condition instanceof Expression.And(var left, var right)) {
+            var first = rangeBounds(spec, table, left, parameters);
+            var second = rangeBounds(spec, table, right, parameters);
+            if (first == null) return second;
+            if (second == null) return first;
+            return new Range(strongerLow(first.low(), second.low()), strongerHigh(first.high(), second.high()));
+        }
         if (condition instanceof Expression.Between(var operand, var low, var high, var negated)
                 && !negated && operand instanceof Expression.Column(var qualifier, var name)) {
             var position = table.position(name) - 1;
@@ -596,6 +627,24 @@ final class ConstraintIndexes {
             };
         }
         return null;
+    }
+
+    static IndexBound strongerLow(IndexBound first, IndexBound second) {
+        if (first == null) return second;
+        if (second == null) return first;
+        var order = compareIndexKeys(first.key(), second.key());
+        if (order > 0) return first;
+        if (order < 0) return second;
+        return new IndexBound(first.key(), first.inclusive() && second.inclusive());
+    }
+
+    static IndexBound strongerHigh(IndexBound first, IndexBound second) {
+        if (first == null) return second;
+        if (second == null) return first;
+        var order = compareIndexKeys(first.key(), second.key());
+        if (order < 0) return first;
+        if (order > 0) return second;
+        return new IndexBound(first.key(), first.inclusive() && second.inclusive());
     }
 
     static Object parameterOrLiteral(Expression expression, List<Object> parameters) {
