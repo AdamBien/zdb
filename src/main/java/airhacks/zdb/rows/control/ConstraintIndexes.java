@@ -583,8 +583,7 @@ final class ConstraintIndexes {
         if (condition instanceof Expression.And(var left, var right)) {
             var first = rangeBounds(spec, table, left, parameters);
             var second = rangeBounds(spec, table, right, parameters);
-            if (first == null) return second;
-            if (second == null) return first;
+            if (first == null || second == null) return null;
             return new Range(strongerLow(first.low(), second.low()), strongerHigh(first.high(), second.high()));
         }
         if (condition instanceof Expression.Between(var operand, var low, var high, var negated)
