@@ -7,6 +7,8 @@ import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicReference;
 import airhacks.zdb.query.boundary.QueryStatements;
 import airhacks.zdb.recovery.boundary.Databases;
+import airhacks.zdb.schema.boundary.SchemaStatements;
+import airhacks.zdb.schema.control.Definitions;
 import airhacks.zdb.schema.control.Rejection;
 import airhacks.zdb.transactions.control.RunningWork;
 import airhacks.zdb.transactions.control.Session;
@@ -173,6 +175,60 @@ void main() throws Exception {
     }
     contention();
     ddlAfterRollback();
+    failedWriterWakesWaiter();
+}
+
+void failedWriterWakesWaiter() throws Exception {
+    var work = new RunningWork(Duration.ofSeconds(5));
+    var definitions = new Definitions();
+    var schema = new SchemaStatements(definitions);
+    var first = new Session(work);
+    var second = new Session(work);
+    first.chooseConfirmation(false);
+    second.chooseConfirmation(false);
+    var changed = new CountDownLatch(1);
+    var fail = new CountDownLatch(1);
+    var started = new CountDownLatch(1);
+    var thread = new AtomicReference<Thread>();
+    try (var executor = Executors.newFixedThreadPool(2)) {
+        var failed = executor.submit(() -> {
+            try {
+                first.run(unit -> {
+                    schema.defineTable(unit, "CREATE TABLE S.A (V INT)");
+                    changed.countDown();
+                    await(fail);
+                    throw new IllegalStateException("statement failed");
+                });
+                throw new AssertionError("statement succeeded");
+            } catch (IllegalStateException expected) {
+                equal("statement failed", expected.getMessage());
+            }
+        });
+        reached(changed);
+        var waiting = executor.submit(() -> {
+            thread.set(Thread.currentThread());
+            started.countDown();
+            second.run(unit -> schema.defineTable(unit, "CREATE TABLE S.B (V INT)"));
+            return null;
+        });
+        try {
+            reached(started);
+            awaitWriterWait(thread.get(), waiting);
+        } finally {
+            fail.countDown();
+        }
+        failed.get(5, TimeUnit.SECONDS);
+        waiting.get(5, TimeUnit.SECONDS);
+        first.undo();
+        equal(second.unit().orElseThrow(), work.writer().orElseThrow());
+        second.confirm();
+        equal(true, definitions.seenBy(null).schema("S").tables().containsKey("B"));
+        equal(false, definitions.seenBy(null).schema("S").tables().containsKey("A"));
+    } finally {
+        fail.countDown();
+        first.undo();
+        second.undo();
+    }
 }
 
 void ddlAfterRollback() throws Exception {

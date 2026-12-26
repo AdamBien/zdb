@@ -1,6 +1,8 @@
 import module java.sql;
+import airhacks.zdb.query.boundary.QueryStatements;
 import airhacks.zdb.recovery.control.RunningDatabases;
 import airhacks.zdb.recovery.entity.Database;
+import airhacks.zdb.transactions.control.Session;
 
 void main() throws Exception {
     try (var writer = DriverManager.getConnection("jdbc:zdb:memory:storage-transactions;create=true");
@@ -70,6 +72,81 @@ void main() throws Exception {
         equal("subqueries see the pre-statement table", "[[11, 3], [12, 3], [13, 3]]",
                 rows(writer, "SELECT V, W FROM Q ORDER BY V"));
         writer.rollback();
+    }
+    failedWriterRole();
+}
+
+void failedWriterRole() throws Exception {
+    try (var first = DriverManager.getConnection("jdbc:zdb:memory:failed-writer;create=true");
+            var second = DriverManager.getConnection("jdbc:zdb:memory:failed-writer")) {
+        var running = RunningDatabases.find(Database.named("failed-writer")).orElseThrow();
+        run(first, "CREATE TABLE T (ID INT PRIMARY KEY)");
+        run(first, "INSERT INTO T VALUES (1)");
+        first.setAutoCommit(false);
+        second.setAutoCommit(false);
+        var savepoint = first.setSavepoint("BEFORE_FAILURE");
+
+        rejects(first, "CREATE TABLE NEW_SCHEMA.BAD (A INT, A INT)", "42X12");
+        equal("failed DDL releases writer", true, running.work().writer().isEmpty());
+        run(second, "CREATE TABLE NEW_SCHEMA.GOOD (V INT)");
+        var secondWriter = running.work().writer().orElseThrow();
+        first.rollback(savepoint);
+        first.commit();
+        equal("earlier cleanup leaves later writer intact", secondWriter, running.work().writer().orElseThrow());
+        second.commit();
+        run(second, "INSERT INTO NEW_SCHEMA.GOOD VALUES (7)");
+        second.commit();
+        equal("later schema survives earlier transaction ending", "[[7]]", rows(first, "SELECT V FROM NEW_SCHEMA.GOOD"));
+
+        rejects(first, "INSERT INTO T VALUES (2), (1)", "23505");
+        equal("failed row changes release writer", true, running.work().writer().isEmpty());
+        run(second, "INSERT INTO T VALUES (3)");
+        secondWriter = running.work().writer().orElseThrow();
+        first.commit();
+        equal("earlier row cleanup leaves later writer intact", secondWriter, running.work().writer().orElseThrow());
+        second.commit();
+        equal("failed rows do not overwrite later writes", "[[1], [3]]", rows(second, "SELECT ID FROM T ORDER BY ID"));
+
+        try (var statement = first.createStatement()) {
+            try {
+                statement.executeQuery("SELECT DISTINCT ID FROM T FOR UPDATE");
+                throw new AssertionError("invalid marking query succeeded");
+            } catch (SQLException failure) {
+                equal("invalid marking SQL state", "42Y90", failure.getSQLState());
+            }
+        }
+        equal("failed marking query releases writer", true, running.work().writer().isEmpty());
+        var session = new Session(running.work());
+        session.chooseConfirmation(false);
+        try {
+            var cursors = new QueryStatements(session, running.definitions(), running.storedRows());
+            try {
+                cursors.openCursor("C", "SELECT DISTINCT ID FROM T FOR UPDATE");
+                throw new AssertionError("invalid marking cursor succeeded");
+            } catch (airhacks.zdb.schema.control.Rejection failure) {
+                equal("invalid marking cursor SQL state", "42Y90", failure.sqlState());
+            }
+            equal("failed marking cursor releases writer", true, running.work().writer().isEmpty());
+        } finally {
+            session.undo();
+        }
+        run(second, "INSERT INTO T VALUES (4)");
+        second.commit();
+
+        run(first, "INSERT INTO T VALUES (5)");
+        rejects(first, "CREATE TABLE T (ID INT)", "X0Y32");
+        try (var statement = first.createStatement()) {
+            try {
+                statement.executeQuery("SELECT DISTINCT ID FROM T FOR UPDATE");
+                throw new AssertionError("invalid marking query succeeded");
+            } catch (SQLException failure) {
+                equal("invalid marking SQL state", "42Y90", failure.getSQLState());
+            }
+        }
+        equal("existing writer remains reserved", true, running.work().writer().isPresent());
+        equal("earlier work remains visible", "[[1], [3], [4], [5]]", rows(first, "SELECT ID FROM T ORDER BY ID"));
+        first.rollback();
+        equal("earlier work rolls back", "[[1], [3], [4]]", rows(second, "SELECT ID FROM T ORDER BY ID"));
     }
 }
 

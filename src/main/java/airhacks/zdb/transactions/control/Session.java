@@ -49,21 +49,29 @@ public class Session {
             this.unit = this.runningWork.start();
         }
         var position = this.unit.position();
+        var endPosition = this.unit.endPosition();
+        var heldWriter = this.unit.holdsWriterRole();
         try {
             var answer = statement.apply(this.unit);
             statementEnded();
             return answer;
         } catch (RuntimeException failure) {
-            failed(position);
+            failed(position, endPosition, heldWriter);
             throw failure;
         }
     }
 
-    void failed(int position) {
+    void failed(int position, int endPosition, boolean heldWriter) {
         if (this.unit == null) {
             return;
         }
         this.unit.undoTo(position);
+        if (!heldWriter && this.unit.holdsWriterRole()) {
+            synchronized (this.runningWork.publication) {
+                this.unit.endActionsFrom(endPosition);
+            }
+            this.runningWork.releaseWriterRole(this.unit);
+        }
         statementEnded();
     }
 

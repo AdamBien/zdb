@@ -141,7 +141,12 @@ public class RunningWork {
     @Requirement(R6_3)
     synchronized void ended(UnitOfWork unit) {
         this.open.remove(unit);
+        releaseWriterRole(unit);
+    }
+
+    synchronized void releaseWriterRole(UnitOfWork unit) {
         if (this.writer == unit) {
+            unit.releaseWriterRole();
             this.writer = null;
             notifyAll();
         }
