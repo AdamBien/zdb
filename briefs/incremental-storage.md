@@ -35,7 +35,7 @@ flowchart TD
     D --> E["Return row count; transaction stays open"]
     E --> F["COMMIT requested"]
     F --> G["Write and force journal to disk"]
-    G --> H["Briefly lock publication and publish schema + rows"]
+    G --> H["Lock publication and publish schema + rows"]
     H --> I["Release writer role"]
 ```
 
@@ -76,6 +76,10 @@ row locks. It can briefly wait for another reader to pick its views or for a
 commit to publish, but not for the journal write. A later statement can see
 a newer commit. A writer reads its own uncommitted changes. A read that marks
 rows for later updates reserves the writer role instead.
+
+For examples of reads and writes happening together, supported isolation, and
+how long each control is held, see [reads, writes, and locks](storage-concurrency.md).
+Publication includes transaction-end work and has no fixed time limit.
 
 ## Pages and ownership
 
