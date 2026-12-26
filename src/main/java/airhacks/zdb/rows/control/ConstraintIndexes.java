@@ -7,8 +7,15 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.NavigableMap;
+import java.util.TreeMap;
+import java.util.Comparator;
+import java.util.ArrayDeque;
+import java.util.Iterator;
+import java.util.Optional;
 import airhacks.zdb.query.control.Expression;
 import airhacks.zdb.query.control.QuestionReader;
+import airhacks.zdb.query.control.ValueOrder;
 import airhacks.zdb.rows.entity.Row;
 import airhacks.zdb.schema.control.Definitions;
 import airhacks.zdb.schema.control.Rejection.Reason;
@@ -20,7 +27,7 @@ import airhacks.zdb.transactions.entity.UnitOfWork;
 /// Exact, writer-confined indexes used only to enforce primary and unique keys.
 final class ConstraintIndexes {
 
-    record Spec(String id, String tableId, String tableName, String name, List<Integer> positions) {
+    record Spec(String id, String tableId, String tableName, String name, List<Integer> positions, boolean unique) {
     }
 
     record Change(long slot, Row previous, Row next) {
@@ -36,15 +43,18 @@ final class ConstraintIndexes {
 
     static final class ExactIndex {
         final Spec spec;
-        final Map<List<Object>, StoredRows.RowId> entries;
+        final Map<List<Object>, Set<StoredRows.RowId>> entries;
+        final NavigableMap<List<Object>, Set<StoredRows.RowId>> ordered;
 
         ExactIndex(Spec spec) {
-            this(spec, new HashMap<>());
+            this(spec, new HashMap<>(), new TreeMap<>(ConstraintIndexes::compareIndexKeys));
         }
 
-        ExactIndex(Spec spec, Map<List<Object>, StoredRows.RowId> entries) {
+        ExactIndex(Spec spec, Map<List<Object>, Set<StoredRows.RowId>> entries,
+                   NavigableMap<List<Object>, Set<StoredRows.RowId>> ordered) {
             this.spec = spec;
             this.entries = entries;
+            this.ordered = ordered;
         }
     }
 
@@ -79,6 +89,44 @@ final class ConstraintIndexes {
     long relationshipVisits;
     long deltaEntries;
 
+    ConstraintIndexes copy() {
+        var copy = new ConstraintIndexes();
+        for (var entry : this.indexes.entrySet()) {
+            var entries = new HashMap<List<Object>, Set<StoredRows.RowId>>();
+            entry.getValue().entries.forEach((key, rows) ->
+                    entries.put(key, new HashSet<>(rows)));
+            var ordered = new TreeMap<List<Object>, Set<StoredRows.RowId>>(ConstraintIndexes::compareIndexKeys);
+            entry.getValue().ordered.forEach((key, rows) ->
+                    ordered.put(key, new HashSet<>(rows)));
+            copy.indexes.put(entry.getKey(), new ExactIndex(entry.getValue().spec, entries, ordered));
+        }
+        for (var entry : this.foreignIndexes.entrySet()) {
+            var entries = new HashMap<List<Object>, Set<StoredRows.RowId>>();
+            entry.getValue().entries.forEach((key, rows) ->
+                    entries.put(key, new HashSet<>(rows)));
+            copy.foreignIndexes.put(entry.getKey(), new ForeignIndex(entry.getValue().spec, entries));
+        }
+        copy.checks = new HashMap<>(this.checks);
+        copy.incoming = this.incoming.entrySet().stream().collect(LinkedHashMap::new,
+                (map, item) -> map.put(item.getKey(), List.copyOf(item.getValue())),
+                LinkedHashMap::putAll);
+        copy.outgoing = this.outgoing.entrySet().stream().collect(LinkedHashMap::new,
+                (map, item) -> map.put(item.getKey(), List.copyOf(item.getValue())),
+                LinkedHashMap::putAll);
+        copy.lookups = this.lookups;
+        copy.insertions = this.insertions;
+        copy.removals = this.removals;
+        copy.rebuilds = this.rebuilds;
+        copy.checkEvaluations = this.checkEvaluations;
+        copy.reverseRowsVisited = this.reverseRowsVisited;
+        copy.reconciliations = this.reconciliations;
+        copy.reconciliationTables = this.reconciliationTables;
+        copy.reconciliationConstraints = this.reconciliationConstraints;
+        copy.relationshipVisits = this.relationshipVisits;
+        copy.deltaEntries = this.deltaEntries;
+        return copy;
+    }
+
     void reconcile(Definitions definitions, StoredRows rows, UnitOfWork unit) {
         this.reconciliations++;
         var desired = new HashMap<String, Spec>();
@@ -100,7 +148,7 @@ final class ConstraintIndexes {
             var old = this.indexes.get(spec.id());
             if (old != null && old.spec.tableId().equals(spec.tableId())
                     && old.spec.positions().equals(spec.positions())) {
-                nextIndexes.put(spec.id(), new ExactIndex(spec, old.entries));
+                nextIndexes.put(spec.id(), new ExactIndex(spec, old.entries, old.ordered));
             } else {
                 nextIndexes.put(spec.id(), build(spec, rows.view(spec.tableId(), unit)));
                 this.rebuilds++;
@@ -194,15 +242,14 @@ final class ConstraintIndexes {
 
     static List<Spec> specs(Table table) {
         var specs = new ArrayList<Spec>();
-        table.keys().forEach(key -> specs.add(spec(key.id(), table, key.name(), key.columns())));
-        table.indexes().stream().filter(Index::noSharedValues)
-                .forEach(index -> specs.add(spec(index.id(), table, index.name(), index.columns())));
+        table.keys().forEach(key -> specs.add(spec(key.id(), table, key.name(), key.columns(), true)));
+        table.indexes().forEach(index -> specs.add(spec(index.id(), table, index.name(), index.columns(), index.noSharedValues())));
         return specs;
     }
 
-    static Spec spec(String id, Table table, String name, List<String> columns) {
+    static Spec spec(String id, Table table, String name, List<String> columns, boolean unique) {
         var positions = columns.stream().map(column -> table.position(column) - 1).toList();
-        return new Spec(id, table.id(), table.name(), name, positions);
+        return new Spec(id, table.id(), table.name(), name, positions, unique);
     }
 
     Map<String, ForeignSpec> foreignSpecs(Definitions definitions) {
@@ -241,8 +288,17 @@ final class ConstraintIndexes {
         for (var entry : rows.entries()) {
             var key = entry.row().key(spec.positions());
             if (key.isPresent()) {
-                var previous = index.entries.putIfAbsent(key.get(), new StoredRows.RowId(spec.tableId(), entry.slot()));
-                if (previous != null) {
+                var rowId = new StoredRows.RowId(spec.tableId(), entry.slot());
+                var owner = index.entries.putIfAbsent(key.get(), new HashSet<>(Set.of(rowId)));
+                if (owner != null) {
+                    if (spec.unique()) {
+                        throw Reason.DUPLICATE_KEY.of(spec.name(), spec.tableName());
+                    }
+                    owner.add(rowId);
+                }
+                var orderedRows = index.ordered.computeIfAbsent(key.get(), _ -> new HashSet<>());
+                orderedRows.add(rowId);
+                if (spec.unique() && owner != null) {
                     throw Reason.DUPLICATE_KEY.of(spec.name(), spec.tableName());
                 }
             }
@@ -275,9 +331,12 @@ final class ConstraintIndexes {
                     continue;
                 }
                 if (newKey != null) {
+                    if (!spec.unique()) {
+                        continue;
+                    }
                     lookups++;
                     var owner = index.entries.get(newKey);
-                    if (owner != null && !moving.contains(owner)) {
+                    if (owner != null && owner.stream().noneMatch(moving::contains)) {
                         throw Reason.DUPLICATE_KEY.of(spec.name(), spec.tableName());
                     }
                     var thisRow = new StoredRows.RowId(spec.tableId(), change.slot());
@@ -314,17 +373,41 @@ final class ConstraintIndexes {
                 }
             }
             removals.forEach(entry -> {
-                index.entries.remove(entry.getKey());
+                var rows = index.entries.get(entry.getKey());
+                if (rows != null) {
+                    rows.remove(entry.getValue());
+                    if (rows.isEmpty()) index.entries.remove(entry.getKey());
+                }
+                var orderedRows = index.ordered.get(entry.getKey());
+                if (orderedRows != null) {
+                    orderedRows.remove(entry.getValue());
+                    if (orderedRows.isEmpty()) index.ordered.remove(entry.getKey());
+                }
                 this.removals++;
             });
             additions.forEach(entry -> {
-                index.entries.put(entry.getKey(), entry.getValue());
+                index.entries.computeIfAbsent(entry.getKey(), _ -> new HashSet<>()).add(entry.getValue());
+                index.ordered.computeIfAbsent(entry.getKey(), _ -> new HashSet<>()).add(entry.getValue());
                 this.insertions++;
             });
             if (!removals.isEmpty() || !additions.isEmpty()) {
                 unit.onUndo(() -> {
-                    additions.forEach(entry -> index.entries.remove(entry.getKey()));
-                    removals.forEach(entry -> index.entries.put(entry.getKey(), entry.getValue()));
+                    additions.forEach(entry -> {
+                        var rows = index.entries.get(entry.getKey());
+                        if (rows != null) {
+                            rows.remove(entry.getValue());
+                            if (rows.isEmpty()) index.entries.remove(entry.getKey());
+                        }
+                        var orderedRows = index.ordered.get(entry.getKey());
+                        if (orderedRows != null) {
+                            orderedRows.remove(entry.getValue());
+                            if (orderedRows.isEmpty()) index.ordered.remove(entry.getKey());
+                        }
+                    });
+                    removals.forEach(entry -> {
+                        index.entries.computeIfAbsent(entry.getKey(), _ -> new HashSet<>()).add(entry.getValue());
+                        index.ordered.computeIfAbsent(entry.getKey(), _ -> new HashSet<>()).add(entry.getValue());
+                    });
                     this.insertions -= additions.size();
                     this.removals -= removals.size();
                 });
@@ -354,6 +437,7 @@ final class ConstraintIndexes {
                 additions.add(Map.entry(newKey, rowId));
             }
         }
+
         removals.forEach(entry -> {
             var rows = index.entries.get(entry.getKey());
             if (rows != null) {
@@ -378,6 +462,151 @@ final class ConstraintIndexes {
                 removals.forEach(entry -> index.entries.computeIfAbsent(entry.getKey(), _ -> new HashSet<>()).add(entry.getValue()));
             });
         }
+    }
+
+    static int compareIndexKeys(List<Object> left, List<Object> right) {
+        var limit = Math.min(left.size(), right.size());
+        for (var index = 0; index < limit; index++) {
+            var leftValue = ValueOrder.identity(left.get(index));
+            var rightValue = ValueOrder.identity(right.get(index));
+            if (leftValue == null || rightValue == null) {
+                if (leftValue == rightValue) continue;
+                return leftValue == null ? -1 : 1;
+            }
+            try {
+                var comparison = ValueOrder.compare(leftValue, rightValue);
+                if (comparison != 0) return comparison;
+            } catch (RuntimeException _) {
+                var comparison = leftValue.toString().compareTo(rightValue.toString());
+                if (comparison != 0) return comparison;
+            }
+        }
+        return Integer.compare(left.size(), right.size());
+    }
+
+    record IndexBound(List<Object> key, boolean inclusive) {}
+    record Range(IndexBound low, IndexBound high) {}
+
+    public List<StoredRows.RowId> search(Table table, Expression condition, List<Object> parameters) {
+        if (condition == null) return null;
+        for (var spec : specs(table)) {
+            var exact = exactPrefix(spec, table, condition, parameters);
+            if (exact != null) {
+                var index = indexes.get(spec.id());
+                if (index == null) continue;
+                var result = new HashSet<StoredRows.RowId>();
+                for (var entry : index.ordered.tailMap(exact, true).entrySet()) {
+                    var prefix = entry.getKey().subList(0, Math.min(entry.getKey().size(), exact.size()));
+                    if (compareIndexKeys(prefix, exact) == 0) result.addAll(entry.getValue());
+                    else if (compareIndexKeys(entry.getKey(), exact) > 0) break;
+                }
+                lookups++;
+                return List.copyOf(result);
+            }
+            var range = rangeBounds(spec, table, condition, parameters);
+            if (range != null) {
+                var index = indexes.get(spec.id());
+                if (index == null) continue;
+                var lowEntry = range.low == null ? index.ordered.firstEntry()
+                        : index.ordered.ceilingEntry(range.low.key);
+                var highEntry = range.high == null ? index.ordered.lastEntry()
+                        : index.ordered.floorEntry(range.high.key);
+                if (lowEntry == null || highEntry == null) return List.of();
+                var sub = index.ordered.subMap(lowEntry.getKey(), range.low == null || range.low.inclusive(),
+                        highEntry.getKey(), range.high == null || range.high.inclusive());
+                var result = new HashSet<StoredRows.RowId>();
+                sub.forEach((key, rows) -> result.addAll(rows));
+                lookups++;
+                return List.copyOf(result);
+            }
+        }
+        return null;
+    }
+
+    List<Object> exactPrefix(Spec spec, Table table, Expression condition, List<Object> parameters) {
+        var matches = new java.util.LinkedHashMap<Integer, Object>();
+        collectEquality(spec, table, condition, parameters, matches);
+        if (matches.isEmpty()) return null;
+        var prefix = new ArrayList<Object>();
+        for (var position : spec.positions()) {
+            if (!matches.containsKey(position)) break;
+            prefix.add(normalize(matches.get(position)));
+        }
+        return prefix.isEmpty() ? null : prefix;
+    }
+
+    void collectEquality(Spec spec, Table table, Expression condition, List<Object> parameters,
+                          Map<Integer, Object> matches) {
+        if (condition instanceof Expression.And(var left, var right)) {
+            collectEquality(spec, table, left, parameters, matches);
+            collectEquality(spec, table, right, parameters, matches);
+            return;
+        }
+        if (!(condition instanceof Expression.Comparison(var operator, var left, var right)) || !"=".equals(operator)) {
+            return;
+        }
+        Expression.Column column = left instanceof Expression.Column candidate ? candidate
+                : right instanceof Expression.Column candidate ? candidate : null;
+        if (column == null) return;
+        var position = table.position(column.name()) - 1;
+        if (!spec.positions().contains(position)) return;
+        var valueExpression = left instanceof Expression.Column ? right : left;
+        var value = parameterOrLiteral(valueExpression, parameters);
+        if (value != null) matches.put(position, value);
+    }
+
+    Range rangeBounds(Spec spec, Table table, Expression condition, List<Object> parameters) {
+        if (condition instanceof Expression.Between(var operand, var low, var high, var negated)
+                && !negated && operand instanceof Expression.Column(var qualifier, var name)) {
+            var position = table.position(name) - 1;
+            if (spec.positions().getFirst() == position) {
+                var lowValue = parameterOrLiteral(low, parameters);
+                var highValue = parameterOrLiteral(high, parameters);
+                if (lowValue != null && highValue != null) {
+                    return new Range(new IndexBound(List.of(normalize(lowValue)), true),
+                            new IndexBound(List.of(normalize(highValue)), true));
+                }
+            }
+        }
+        if (condition instanceof Expression.Comparison(var operator, var left, var right)) {
+            Expression.Column column = left instanceof Expression.Column candidate ? candidate
+                    : right instanceof Expression.Column candidate ? candidate : null;
+            if (column == null) return null;
+            var position = table.position(column.name()) - 1;
+            if (spec.positions().getFirst() != position) return null;
+            var valueExpression = left instanceof Expression.Column ? right : left;
+            var value = parameterOrLiteral(valueExpression, parameters);
+            if (value == null) return null;
+            var key = List.of(normalize(value));
+            if (left instanceof Expression.Column) {
+                return switch (operator) {
+                    case ">" -> new Range(new IndexBound(key, false), null);
+                    case ">=" -> new Range(new IndexBound(key, true), null);
+                    case "<" -> new Range(null, new IndexBound(key, false));
+                    case "<=" -> new Range(null, new IndexBound(key, true));
+                    default -> null;
+                };
+            }
+            return switch (operator) {
+                case ">" -> new Range(null, new IndexBound(key, false));
+                case ">=" -> new Range(null, new IndexBound(key, true));
+                case "<" -> new Range(new IndexBound(key, false), null);
+                case "<=" -> new Range(new IndexBound(key, true), null);
+                default -> null;
+            };
+        }
+        return null;
+    }
+
+    static Object parameterOrLiteral(Expression expression, List<Object> parameters) {
+        if (expression instanceof Expression.Literal(var value)) return value;
+        if (expression instanceof Expression.Parameter(var position)
+                && position > 0 && position <= parameters.size()) return parameters.get(position - 1);
+        return null;
+    }
+
+    static Object normalize(Object value) {
+        return value == null ? null : ValueOrder.identity(value);
     }
 
     static void requireFitting(Table table, Index index, List<Row> rows) {

@@ -91,6 +91,10 @@ public class Answering {
         return this.calculation;
     }
 
+    public List<StoredRows.RowId> indexedRows(Table table, Expression condition) {
+        return this.storedRows.indexedRows(table, this.unit, condition, this.calculation.parameters());
+    }
+
     /// What the last answered question marked; empty when it marked nothing.
     public Optional<Marked> marked() {
         return Optional.ofNullable(this.marked);
@@ -221,7 +225,7 @@ public class Answering {
     List<Out> selected(Plan plan, Scope outer) {
         var select = plan.select();
         var scope = plan.scope().within(outer);
-        var matching = sourceRows(select.sources(), outer).stream().map(scope::with)
+        var matching = sourceRows(select.sources(), outer, select.condition()).stream().map(scope::with)
                 .filter(row -> this.calculation.holds(select.condition(), row)).toList();
         var scopes = plan.grouped() ? groups(select, scope, matching) : matching;
         var outs = IntStream.range(0, scopes.size()).mapToObj(index -> projected(plan, scopes.get(index).numbered(index + 1L)))
@@ -554,6 +558,13 @@ public class Answering {
         return sources.stream().map(source -> sourceRows(source, outer)).reduce(Answering::crossed).orElseThrow();
     }
 
+    List<List<Object>> sourceRows(List<Source> sources, Scope outer, Expression condition) {
+        if (sources.size() != 1) {
+            return sourceRows(sources, outer);
+        }
+        return sourceRows(sources.getFirst(), outer, condition);
+    }
+
     static List<List<Object>> crossed(List<List<Object>> left, List<List<Object>> right) {
         return left.stream().flatMap(first -> right.stream().map(second -> joined(first, second))).toList();
     }
@@ -572,7 +583,18 @@ public class Answering {
         };
     }
 
+    List<List<Object>> sourceRows(Source source, Scope outer, Expression condition) {
+        if (source instanceof TableSource named) {
+            return namedRows(named, outer, condition);
+        }
+        return sourceRows(source, outer);
+    }
+
     List<List<Object>> namedRows(TableSource named, Scope outer) {
+        return namedRows(named, outer, null);
+    }
+
+    List<List<Object>> namedRows(TableSource named, Scope outer, Expression condition) {
         if (resolved(named) instanceof Derived view) {
             return rows(view.question(), outer);
         }
@@ -580,6 +602,16 @@ public class Answering {
         var table = table(named);
         if (Definitions.BUILT_IN_SCHEMA.equals(schemaName(actual))) {
             return BuiltInTables.rows(this.definitions, table.name());
+        }
+        var indexed = condition == null ? null
+                : this.storedRows.indexedRows(table, this.unit, condition, this.calculation.parameters());
+        if (indexed != null) {
+            var candidates = indexed.stream()
+                    .map(id -> this.storedRows.get(id, this.unit))
+                    .filter(Objects::nonNull)
+                    .map(Row::values)
+                    .toList();
+            return hintedColumns(named, table).map(columns -> throughIndex(candidates, table, columns)).orElse(candidates);
         }
         var stored = this.storedRows.of(table, this.unit);
         List<List<Object>> rows = new AbstractList<>() {
@@ -600,7 +632,7 @@ public class Answering {
 
     /// A table read through an index gives its rows in the order of the index.
     static List<List<Object>> throughIndex(List<List<Object>> rows, Table table, List<String> columns) {
-        var positions = columns.stream().map(table::position).toList();
+        var positions = columns.stream().map(column -> table.position(column) - 1).toList();
         return rows.stream().sorted(Comparator.comparing(row -> keyOf(row, positions), Answering::compareKeyValues)).toList();
     }
 

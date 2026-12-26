@@ -19,3 +19,20 @@ we have decided to keep exact constraint indexes beside database row storage,
 to make constraint checks proportional to changed keys and matching child
 rows, accepting extra retained memory and keeping the indexes private to the
 single writer.
+
+## ADR: Share exact constraint indexes with query execution
+
+**Status:** Accepted
+
+In the context of primary and unique lookups, non-unique SQL indexes, and
+range predicates, we have decided to evolve `ConstraintIndexes` into the
+authoritative logical-index registry.  Its hash maps preserve exact constraint
+equality and O(1) duplicate-owner lookup; each index also maintains an ordered
+view for SQL range traversal and leftmost-prefix searches.  A row ID is stored
+in the affected index entry, never a complete row.  The view is used only for
+ordered/range access and is not a second constraint-authority structure.
+
+The query and mutation selectors use an index only for a supported
+equality, range or leftmost-prefix predicate.  Every returned candidate row is
+checked by the original WHERE expression before it is changed or returned.
+Unsupported expressions and joins continue to use the existing scan path.

@@ -129,10 +129,11 @@ The directory leads to page 1. A writer checks its edited pages first and
 uses the committed directory if it has no edited copy.
 
 An SQL value such as `id = 260` is **not** the internal slot number. Today,
-ordinary `SELECT` and `UPDATE` find matching rows by visiting the table's
-pages and checking the condition on each row, not by using an index to jump
-to a page. An update then uses each matching row's slot to find and change
-the right page.
+simple equality and ordered predicates can use a physical index to obtain
+candidate stable row IDs.  The original WHERE expression remains a final
+correctness check.  Unsupported predicates, joins and subqueries continue to
+scan or use the existing execution path.  An update or delete then changes
+only the matching candidate slots.
 
 ## Constraint checks
 
@@ -173,7 +174,10 @@ they still reference it.
 
 When a write succeeds, ZDB updates the affected lookup entries as well as
 the rows. A rollback or savepoint rollback reverses both together. The
-lookups are for constraint checks, not for speeding up ordinary SELECTs.
+lookups are shared by constraint checks and supported query execution.  Exact
+hash entries preserve duplicate detection and point to stable row IDs; an
+ordered view supports range and leftmost-prefix traversal.  Non-unique indexes
+store sets of row IDs for one logical key.
 
 ### Keeping the lookups in step
 

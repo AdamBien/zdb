@@ -1,6 +1,7 @@
 package airhacks.zdb.rows.control;
 
 import java.util.AbstractList;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
@@ -15,6 +16,7 @@ import airhacks.zdb.schema.control.Definitions;
 import airhacks.zdb.schema.entity.Column;
 import airhacks.zdb.schema.entity.Table;
 import airhacks.zdb.transactions.entity.UnitOfWork;
+import airhacks.zdb.query.control.Expression;
 
 /// The rows of every table of one database. Published snapshots are immutable; the single writer
 /// owns the editors and their undo records until its unit of work ends.
@@ -34,7 +36,7 @@ public class StoredRows {
     long undoRecords;
     long undoPayloadRows;
     long fullTableMaterializations;
-    final ConstraintIndexes constraintIndexes = new ConstraintIndexes();
+    ConstraintIndexes constraintIndexes = new ConstraintIndexes();
 
     /// Slot numbers are scoped by the table's non-reusable identifier.
     public record RowId(String tableId, long slot) {
@@ -62,9 +64,15 @@ public class StoredRows {
         this.confirmed = confirmed;
     }
 
+    private StoredRows(Map<String, PagedRows.Snapshot> confirmed, ConstraintIndexes indexes) {
+        this.confirmed = confirmed;
+        this.constraintIndexes = indexes;
+    }
+
     /// Captures a reader's immutable committed directory; a writer keeps its own live editors.
     public StoredRows seenBy(UnitOfWork viewer) {
-        return viewer != null && this.writer == viewer ? this : new StoredRows(this.confirmed);
+        return viewer != null && this.writer == viewer ? this
+                : new StoredRows(this.confirmed, this.constraintIndexes.copy());
     }
 
     /// Called by the writer or after it ends, not concurrently with mutation.
@@ -121,7 +129,8 @@ public class StoredRows {
         if (index == null) {
             throw new IllegalStateException("Missing constraint index: " + indexId);
         }
-        return index.entries.get(key);
+        var rows = index.entries.get(key);
+        return rows == null || rows.isEmpty() ? null : rows.iterator().next();
     }
 
     void exactKeyLookup() {
@@ -161,6 +170,30 @@ public class StoredRows {
 
     public Row get(RowId id, UnitOfWork viewer) {
         return view(id.tableId(), viewer).get(id.slot());
+    }
+
+    /// Returns candidate stable row IDs for one safe physical-index predicate, or null when no index applies.
+    public List<RowId> indexedRows(Table table, UnitOfWork viewer, Expression condition, List<Object> parameters) {
+        var ids = this.constraintIndexes.search(table, condition, parameters);
+        if (ids == null) return null;
+        return ids.stream()
+                .filter(id -> view(table, viewer).get(id.slot()) != null)
+                .sorted(java.util.Comparator.comparingLong(RowId::slot))
+                .toList();
+    }
+
+    /// Returns stable row IDs in the declared order for an existing index hint.
+    public List<RowId> hintedRows(Table table, List<String> columns) {
+        var positions = columns.stream().map(column -> table.position(column) - 1).toList();
+        for (var spec : ConstraintIndexes.specs(table)) {
+            if (!spec.positions().equals(positions)) continue;
+            var index = this.constraintIndexes.indexes.get(spec.id());
+            if (index == null) continue;
+            var result = new ArrayList<RowId>();
+            index.ordered.forEach((key, rows) -> result.addAll(rows));
+            return result;
+        }
+        return null;
     }
 
     /// A sequential logical view; obtaining it does not copy the table.
