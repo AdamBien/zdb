@@ -51,22 +51,31 @@ flowchart TD
   ordinary readers do not wait for disk I/O. Backup captures committed data,
   not the writer's uncommitted changes.
 
-## Read: shared committed view
+## Read: a committed view
 
 ```mermaid
 flowchart TD
-    A["SELECT requested"] --> B["Briefly lock publication"]
-    B --> C["Capture schema and row views together"]
+    A["SELECT requested"] --> B["Acquire exclusive publication lock"]
+    B --> C["Pick matching schema and row views"]
     C --> D["Release publication lock"]
-    D --> E["Read captured pages and return results"]
+    D --> E["Scan rows and return results"]
 ```
 
-This is a shared **view**, not a shared lock held for the query. Readers do
-not acquire the writer role or hold table, page, or row locks. A reader can
-briefly wait while a commit publishes its views, but not while the writer
-changes pages or writes the journal. A later statement can see a newer
-commit; a writer reads its own uncommitted changes. A previously captured
-committed view remains usable.
+The publication lock is **exclusive**: only one reader or publisher can hold
+it at a time. Readers take turns briefly to choose their views, then can scan
+the same committed pages at the same time without holding that lock.
+
+The schema describes the tables and columns; the row view points to their
+data. Picking both while holding the same lock prevents a commit from
+publishing between those choices. For example, a reader won't pair a table
+definition from before a commit with rows from after it. This picks existing
+views; it does not copy every row.
+
+An ordinary read does not acquire the writer role or hold table, page, or
+row locks. It can briefly wait for another reader to pick its views or for a
+commit to publish, but not for the journal write. A later statement can see
+a newer commit. A writer reads its own uncommitted changes. A read that marks
+rows for later updates reserves the writer role instead.
 
 ## Pages and ownership
 
@@ -88,52 +97,26 @@ rollback, undo restores the writer's changes; unused copies can be discarded.
 Old pages remain available while a reader or backup still needs them. Each
 row has a table-scoped internal ID, so identical row values remain distinct.
 
-Previously, each statement replaced whole-table lists, and undo retained
-earlier lists. Now undo records individual slot changes. This reduces copying,
-but queries and some constraint checks still scan rows, and the journal still
-writes whole changed tables at commit.
+### How a page is found
 
-## Measurements and limits
+Each table has a directory that maps page numbers to pages. An internal row
+ID contains the table ID and a slot number. Divide the slot number by 256 to
+get the page number; the remainder is its position on that page. For
+example, slot 260 is on page 1 at position 4 (counting from zero). The
+directory leads to page 1. A writer checks its edited pages first and uses
+the committed directory if it has no edited copy.
 
-- Deterministic tests check one undo record per inserted row, no copies of
-  existing row references for initial inserts, and bounded page and directory
-  work. These are counts, not measurements of retained bytes.
-- Three isolated 10,000-insert commit samples had median calling-thread
-  allocations of 711.3 MiB before and 138.8 MiB with pages. These include SQL
-  and JDBC allocations, so they do **not** establish the 80%
-  storage-and-undo-only target. Individual update samples allocated more with
-  pages. See [isolated samples](../benchmarks/results/incremental-storage-isolated.txt).
-- The external benchmark completed and validated three 70,000-row paged runs
-  in each transaction mode. The baseline single-transaction run failed with
-  OOM after 39,000 rows were last observed. Paged 350,000-row attempts in
-  both modes reached the 1,800-second deadline; larger cases were skipped.
-  The runs shared the machine, so their times and RSS are not controlled
-  speedup comparisons. See the [raw external results](../benchmarks/results/).
+An SQL value such as `id = 260` is **not** the internal slot number. Today,
+ordinary `SELECT` and `UPDATE` find matching rows by visiting the table's
+pages and checking the condition on each row, not by using an index to jump
+to a page. An update then uses each matching row's slot to find and change
+the right page.
 
-To reproduce the isolated workload, build the revision under test with
-`java -jar zb.jar`, then run each sample in a fresh JVM:
+## More
 
-```sh
-java -Xms768m -Xmx768m --source 25 --class-path /path/to/zdb.jar \
-  benchmarks/StorageWorkloads.java 10000 individual commit
-```
-
-Workloads are `individual`, `batch`, `incremental`, `update`, or `delete`;
-the ending is `commit` or `rollback` (incremental commits every 10,000 rows).
-The external benchmark uses `rrobetti/java-embedded-db-benchmark` at
-`4306b500efee2c3ee05f21f3ace31da1e2cb11e5`:
-
-```sh
-python3 scripts/scenarios/ingestion_comparison.py --engines zdb \
-  --sizes 1000,10000,50000,100000 --repetitions 3 \
-  --payload 128 --batch-size 500 --incremental-interval 10000 \
-  --memory-budget 4g --jvm-heap 768m --child-deadline 1800 --seed 42 \
-  --output /path/to/new-results-directory
-```
-
-Set `ZDB_JAR` to the absolute path of the built revision. Base-row counts
-correspond to 7,000, 70,000, 350,000 and 700,000 physical rows. The external
-results do not measure heap allocation, GC, or undo-history bytes.
+- [Previous design and its problems](storage-before-paging.md)
+- [Decision: paged storage](paged-storage-decision.md)
+- [Measurements and limits](storage-measurements.md)
 
 ## Code
 
