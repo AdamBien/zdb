@@ -51,6 +51,7 @@ The URL follows Derby's shape with zdb's prefix:
 - A database outlives its connections. When the application ends, zdb stops the databases that connections started; an in-memory database is discarded.
 - All attributes except `create=true` are ignored, including `shutdown`, `user` and `password`.
 - A connection supports prepared statements, batches, transaction control (`setAutoCommit`, `commit`, `rollback`), savepoints and named cursors.
+- `BLOB` and `BINARY LARGE OBJECT` values can be written with `setBytes` and read with `getBytes` or `getBlob`. BLOB keys, indexes and comparisons are not supported; other binary SQL types are not yet supported.
 - `getMetaData()` describes tables, columns, primary keys, indexes and schemas.
 - An error carries Derby's SQL state and text.
 
@@ -164,6 +165,9 @@ Known limits:
 - Every commit writes all rows of each changed table, and every query scans whole tables; zdb suits small data for now.
 - Unsupported JDBC requests (stored logic, scrollable result sets, foreign-key metadata) are rejected with `SQLFeatureNotSupportedException`.
 - A query returns every integer value as `BIGINT`, whatever the declared type of its column.
+
+See [how ZDB reads and changes rows](briefs/incremental-storage.md) for
+locking, pages, and the journal.
 
 ## Conventions
 
