@@ -649,7 +649,7 @@ final class ConstraintIndexes {
     static Object parameterOrLiteral(Expression expression, List<Object> parameters) {
         if (expression instanceof Expression.Literal(var value)) return value;
         if (expression instanceof Expression.Parameter(var position)
-                && position > 0 && position <= parameters.size()) return parameters.get(position - 1);
+                && position >= 0 && position < parameters.size()) return parameters.get(position);
         return null;
     }
 

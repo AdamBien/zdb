@@ -78,6 +78,29 @@ void main() throws Exception {
                 equal("prepared date equality", 1L, found.getLong(1));
             }
         }
+        statement.executeUpdate("CREATE TABLE P (ID INT PRIMARY KEY, V INT)");
+        statement.executeUpdate("INSERT INTO P VALUES (1, 10), (2, 20)");
+        try (var update = connection.prepareStatement("UPDATE P SET V = ? WHERE ID = ?")) {
+            update.setInt(1, 100);
+            update.setInt(2, 1);
+            update.addBatch();
+            update.setInt(1, 200);
+            update.setInt(2, 2);
+            update.addBatch();
+            var counts = update.executeBatch();
+            equal("first prepared batch update", 1, counts[0]);
+            equal("second prepared batch update", 1, counts[1]);
+            update.setInt(1, 300);
+            update.setInt(2, 3);
+            equal("missing prepared update", 0, update.executeUpdate());
+        }
+        try (var query = statement.executeQuery("SELECT V FROM P ORDER BY ID")) {
+            assert query.next();
+            equal("first updated value", 100, query.getInt(1));
+            assert query.next();
+            equal("second updated value", 200, query.getInt(1));
+            assert !query.next();
+        }
     }
 }
 
