@@ -4,6 +4,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicReference;
 import airhacks.zdb.recovery.boundary.Databases;
 import airhacks.zdb.schema.control.Rejection;
 import airhacks.zdb.transactions.control.RunningWork;
@@ -120,6 +121,81 @@ void main() throws Exception {
         databases.stopDatabase(running);
     }
     contention();
+    ddlAfterRollback();
+}
+
+void ddlAfterRollback() throws Exception {
+    var databases = new Databases();
+    var running = databases.startDatabase("ddl-rollback").running();
+    try (var writer = DriverManager.getConnection("jdbc:zdb:memory:ddl-rollback");
+            var other = DriverManager.getConnection("jdbc:zdb:memory:ddl-rollback");
+            var executor = Executors.newSingleThreadExecutor()) {
+        run(writer, "CREATE TABLE T (V INT)");
+        run(writer, "INSERT INTO T VALUES (42)");
+        writer.setAutoCommit(false);
+        other.setAutoCommit(false);
+
+        afterRollback(writer, other, executor, "CREATE TABLE PENDING (V INT)", "DROP TABLE T");
+        other.rollback();
+        equal("[[42]]", rows(other, "SELECT V FROM T"));
+
+        afterRollback(writer, other, executor, "CREATE TABLE PENDING (V INT)", "DROP TABLE T");
+        other.commit();
+        try (var tables = other.getMetaData().getTables(null, "APP", "T", null)) {
+            equal(false, tables.next());
+        }
+
+        run(writer, "CREATE TABLE T (V INT)");
+        writer.commit();
+        afterRollback(writer, other, executor, "CREATE TABLE CREATED (V INT)", "CREATE TABLE CREATED (V INT)");
+        other.commit();
+        run(other, "INSERT INTO CREATED VALUES (7)");
+        other.commit();
+        equal("[[7]]", rows(other, "SELECT V FROM CREATED"));
+
+        afterRollback(writer, other, executor, "CREATE TABLE PENDING (V INT)", "ALTER TABLE T ADD COLUMN W INT");
+        other.commit();
+        run(other, "INSERT INTO T (V, W) VALUES (1, 2)");
+        other.commit();
+
+        afterRollback(writer, other, executor, "DROP TABLE T", "CREATE VIEW V AS SELECT V FROM T");
+        other.commit();
+        equal("[[1]]", rows(other, "SELECT V FROM V"));
+    } finally {
+        databases.stopDatabase(running);
+    }
+}
+
+void afterRollback(Connection writer, Connection other, java.util.concurrent.ExecutorService executor,
+        String pending, String waiting) throws Exception {
+    run(writer, pending);
+    var started = new CountDownLatch(1);
+    var thread = new AtomicReference<Thread>();
+    var result = executor.submit(() -> {
+        thread.set(Thread.currentThread());
+        started.countDown();
+        run(other, waiting);
+        return null;
+    });
+    try {
+        reached(started);
+        var deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (Arrays.stream(thread.get().getStackTrace())
+                .noneMatch(frame -> frame.getClassName().equals(RunningWork.class.getName())
+                        && frame.getMethodName().equals("waitUpTo"))) {
+            if (result.isDone()) {
+                result.get();
+                throw new AssertionError("DDL completed before the writer released its role");
+            }
+            if (System.nanoTime() >= deadline) {
+                throw new AssertionError("DDL did not wait for the writer");
+            }
+            Thread.sleep(5);
+        }
+    } finally {
+        writer.rollback();
+    }
+    result.get(5, TimeUnit.SECONDS);
 }
 
 void contention() throws Exception {
