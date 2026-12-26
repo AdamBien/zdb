@@ -516,15 +516,20 @@ final class ConstraintIndexes {
                 if (index == null) continue;
                 if ((range.low != null && !comparableBounds(index, range.low.key()))
                         || (range.high != null && !comparableBounds(index, range.high.key()))) return null;
-                var lowEntry = range.low == null ? index.ordered.firstEntry()
-                        : index.ordered.ceilingEntry(range.low.key);
-                var highEntry = range.high == null ? index.ordered.lastEntry()
-                        : index.ordered.floorEntry(range.high.key);
-                if (lowEntry == null || highEntry == null) return List.of();
-                var sub = index.ordered.subMap(lowEntry.getKey(), range.low == null || range.low.inclusive(),
-                        highEntry.getKey(), range.high == null || range.high.inclusive());
                 var result = new HashSet<StoredRows.RowId>();
-                sub.forEach((key, rows) -> result.addAll(rows));
+                var candidates = range.low == null ? index.ordered : index.ordered.tailMap(range.low.key(), true);
+                for (var entry : candidates.entrySet()) {
+                    var first = entry.getKey().subList(0, 1);
+                    if (range.low != null) {
+                        var comparison = compareIndexKeys(first, range.low.key());
+                        if (comparison < 0 || comparison == 0 && !range.low.inclusive()) continue;
+                    }
+                    if (range.high != null) {
+                        var comparison = compareIndexKeys(first, range.high.key());
+                        if (comparison > 0 || comparison == 0 && !range.high.inclusive()) break;
+                    }
+                    result.addAll(entry.getValue());
+                }
                 lookups++;
                 queryIndexLookups++;
                 candidateRowIds += result.size();

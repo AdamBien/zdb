@@ -101,6 +101,35 @@ void main() throws Exception {
             equal("second updated value", 200, query.getInt(1));
             assert !query.next();
         }
+        statement.executeUpdate("CREATE TABLE R (A INT NOT NULL, B INT NOT NULL)");
+        statement.executeUpdate("CREATE INDEX R_I ON R (A, B)");
+        statement.executeUpdate("INSERT INTO R VALUES (1, 10), (3, 30), (5, 50), (5, 51), (7, 70)");
+        try (var found = statement.executeQuery("SELECT COUNT(*) FROM R WHERE A > 2 AND A < 6")) {
+            assert found.next();
+            equal("exclusive bounds between composite keys", 3, found.getLong(1));
+        }
+        try (var found = statement.executeQuery("SELECT COUNT(*) FROM R WHERE A BETWEEN 3 AND 5")) {
+            assert found.next();
+            equal("inclusive composite upper bound", 3, found.getLong(1));
+        }
+        try (var found = statement.executeQuery("SELECT COUNT(*) FROM R WHERE A > 5")) {
+            assert found.next();
+            equal("exclusive composite lower bound", 1, found.getLong(1));
+        }
+        try (var found = statement.executeQuery("SELECT COUNT(*) FROM R WHERE A < 5")) {
+            assert found.next();
+            equal("exclusive composite upper bound", 2, found.getLong(1));
+        }
+        try (var query = connection.prepareStatement("SELECT COUNT(*) FROM R WHERE A >= ? AND A <= ?")) {
+            query.setInt(1, 3);
+            query.setInt(2, 5);
+            try (var found = query.executeQuery()) {
+                assert found.next();
+                equal("prepared composite range", 3, found.getLong(1));
+            }
+        }
+        equal("exclusive range update", 3, statement.executeUpdate("UPDATE R SET B = B + 1 WHERE A > 2 AND A < 6"));
+        equal("empty contradictory range", 0, statement.executeUpdate("DELETE FROM R WHERE A > 6 AND A < 2"));
     }
 }
 
