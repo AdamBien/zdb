@@ -128,12 +128,51 @@ page. For example, slot 260 is on page 1 at position 4 (counting from zero).
 The directory leads to page 1. A writer checks its edited pages first and
 uses the committed directory if it has no edited copy.
 
-An SQL value such as `id = 260` is **not** the internal slot number. Today,
-simple equality and ordered predicates can use a physical index to obtain
-candidate stable row IDs.  The original WHERE expression remains a final
-correctness check.  Unsupported predicates, joins and subqueries continue to
-scan or use the existing execution path.  An update or delete then changes
-only the matching candidate slots.
+An SQL value such as `id = 260` is **not** the internal slot number.
+
+### Query indexes
+
+The existing exact hash maps were **not replaced**. Each primary key, UNIQUE
+constraint, and SQL index now also has a `TreeMap` ordered by its indexed
+values. Both maps hold row IDs, not copies of rows. The hash map keeps the
+existing exact constraint checks; the TreeMap helps find query candidates.
+Keeping both costs extra memory, which has not yet been measured.
+
+For example:
+
+```sql
+CREATE INDEX I ON T (A, B);
+SELECT * FROM T WHERE A = 1 AND B = 2;
+SELECT * FROM T WHERE A BETWEEN 1 AND 5;
+```
+
+An equality lookup can use the whole key `(A, B)` or its leftmost prefix
+`(A)`, but not `B` alone. A supported range such as `BETWEEN` or `A > 1`
+uses the first indexed column. Later columns do not narrow that range.
+For a given index, an available equality prefix is tried before a range;
+remaining conditions are checked afterwards. Some compound ranges and other
+expressions fall back to a scan. SELECT, UPDATE, and DELETE recheck the
+original WHERE condition on each candidate. Joins and subqueries use the
+existing path.
+
+An index hint names an existing index or key, for example:
+
+```sql
+SELECT * FROM T --DERBY-PROPERTIES index=I
+WHERE A = 1;
+```
+
+The hint traverses the named index in index order; a separate eligible index
+may first find WHERE candidates, which are then filtered in the hinted order.
+If index traversal is unavailable, ZDB scans and sorts instead. An unknown
+hint is rejected. Use `ORDER BY` when a particular result order is required.
+
+**Limitations:** A row with NULL in any indexed column is absent from both
+maps. An index lookup or hint can therefore omit such rows, including rows
+that match a composite index's leading prefix; the WHERE recheck cannot
+recover them. While a writer is changing indexes, other connections scan
+their committed rows instead of using those indexes. Immutable incremental
+index snapshots are not yet implemented.
 
 ## Constraint checks
 
