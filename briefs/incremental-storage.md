@@ -83,6 +83,20 @@ A page holds up to 256 row slots. Published pages are not changed. When the
 writer first changes an existing page, it copies that page and edits its
 private copy; unchanged pages are shared.
 
+For example, a table with 512 rows can fit in two full pages. Suppose one
+transaction updates three rows on page 2, one statement at a time:
+
+- **Before:** each update made a new list for all 512 rows. The transaction
+  kept earlier lists so it could undo the updates.
+- **Now:** the first update copies only page 2 (256 slots). The next two
+  updates reuse that copy. Page 1 is shared, not copied. For each update,
+  an undo record remembers the changed slot and its previous row.
+
+The page copy contains references to rows; it does not duplicate every row's
+contents. Keeping one page copy and three undo records can use much less
+memory than keeping several whole-table lists. A long transaction still
+accumulates undo records, and changing many pages still requires copies.
+
 ```mermaid
 flowchart LR
     R["Reader: committed view"] --> P1["Page 1: unchanged"]
@@ -92,10 +106,11 @@ flowchart LR
     P2 -.->|copy on first change| P3
 ```
 
-On commit, the edited pages become part of the new committed view. On
-rollback, undo restores the writer's changes; unused copies can be discarded.
-Old pages remain available while a reader or backup still needs them. Each
-row has a table-scoped internal ID, so identical row values remain distinct.
+Other readers continue to see the original page 2 until commit. On commit,
+the edited page becomes part of the new committed view. On rollback, undo
+restores the writer's changes; unused copies can be discarded. Old pages
+remain available while a reader or backup still needs them. Each row has a
+table-scoped internal ID, so identical row values remain distinct.
 
 ### How a page is found
 
