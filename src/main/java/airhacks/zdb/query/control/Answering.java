@@ -409,9 +409,12 @@ public class Answering {
         var schema = schemaName(source);
         var table = this.definitions.schema(schema).tables().get(source.name());
         var slots = new IdentityHashMap<List<Object>, ArrayDeque<StoredRows.RowId>>();
+        outs.forEach(out -> slots.computeIfAbsent(out.scope().row(), _ -> new ArrayDeque<>()));
         for (var entry : this.storedRows.view(table, this.unit).entries()) {
-            slots.computeIfAbsent(entry.row().values(), _ -> new ArrayDeque<>())
-                    .add(new StoredRows.RowId(table.id(), entry.slot()));
+            var matches = slots.get(entry.row().values());
+            if (matches != null) {
+                matches.add(new StoredRows.RowId(table.id(), entry.slot()));
+            }
         }
         var marked = outs.stream().map(out -> {
             var matches = slots.get(out.scope().row());
