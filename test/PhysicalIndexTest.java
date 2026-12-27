@@ -130,6 +130,80 @@ void main() throws Exception {
         }
         equal("exclusive range update", 3, statement.executeUpdate("UPDATE R SET B = B + 1 WHERE A > 2 AND A < 6"));
         equal("empty contradictory range", 0, statement.executeUpdate("DELETE FROM R WHERE A > 6 AND A < 2"));
+        statement.executeUpdate("CREATE TABLE NULLS_T (ID INT PRIMARY KEY, A INT, B INT)");
+        statement.executeUpdate("CREATE INDEX NULLS_AB ON NULLS_T (A, B)");
+        statement.executeUpdate("INSERT INTO NULLS_T VALUES (1, 10, NULL), (2, 10, 20)");
+        connection.commit();
+        try (var found = readerStatement.executeQuery("SELECT COUNT(*) FROM NULLS_T WHERE A = 10")) {
+            assert found.next();
+            equal("nullable composite prefix", 2, found.getLong(1));
+        }
+        equal("nullable suffix range", 2,
+                count(readerStatement, "SELECT COUNT(*) FROM NULLS_T WHERE A BETWEEN 9 AND 11"));
+        equal("nullable suffix residual", 1,
+                count(readerStatement, "SELECT COUNT(*) FROM NULLS_T WHERE A = 10 AND B IS NULL"));
+        try (var found = readerStatement.executeQuery(
+                "SELECT ID FROM NULLS_T --DERBY-PROPERTIES index=NULLS_AB\n")) {
+            assert found.next();
+            equal("hint places non-null suffix first", 2, found.getLong(1));
+            assert found.next();
+            equal("hint includes null suffix", 1, found.getLong(1));
+            assert !found.next();
+        }
+        statement.executeUpdate("UPDATE NULLS_T SET A = 11 WHERE ID = 1");
+        try (var found = readerStatement.executeQuery("SELECT COUNT(*) FROM NULLS_T WHERE A = 10")) {
+            assert found.next();
+            equal("reader retains committed index", 2, found.getLong(1));
+        }
+        connection.rollback();
+        equal("update nullable suffix", 1,
+                statement.executeUpdate("UPDATE NULLS_T SET B = 30 WHERE ID = 1"));
+        var savepoint = connection.setSavepoint("INDEX_SAVEPOINT");
+        equal("move indexed prefix", 1,
+                statement.executeUpdate("UPDATE NULLS_T SET A = 11 WHERE ID = 1"));
+        equal("writer sees private root", 1, count(statement, "SELECT COUNT(*) FROM NULLS_T WHERE A = 11"));
+        equal("reader sees old root", 0, count(readerStatement, "SELECT COUNT(*) FROM NULLS_T WHERE A = 11"));
+        connection.rollback(savepoint);
+        equal("savepoint restores index", 2, count(statement, "SELECT COUNT(*) FROM NULLS_T WHERE A = 10"));
+        connection.commit();
+        equal("commit publishes changed nullable key", 1,
+                count(readerStatement, "SELECT COUNT(*) FROM NULLS_T WHERE A = 10 AND B = 30"));
+        equal("delete nullable prefix", 2, statement.executeUpdate("DELETE FROM NULLS_T WHERE A = 10"));
+        equal("reader sees deleted rows until commit", 2,
+                count(readerStatement, "SELECT COUNT(*) FROM NULLS_T WHERE A = 10"));
+        connection.rollback();
+        equal("rollback restores physical entries", 2,
+                count(statement, "SELECT COUNT(*) FROM NULLS_T WHERE A = 10"));
+        statement.executeUpdate("CREATE INDEX NULLS_B ON NULLS_T (B)");
+        connection.commit();
+        equal("DDL-only commit publishes index", 1,
+                count(readerStatement, "SELECT COUNT(*) FROM NULLS_T --DERBY-PROPERTIES index=NULLS_B\nWHERE B = 30"));
+        statement.executeUpdate("DROP INDEX NULLS_B");
+        connection.rollback();
+        equal("DDL rollback restores index", 1,
+                count(readerStatement, "SELECT COUNT(*) FROM NULLS_T --DERBY-PROPERTIES index=NULLS_B\nWHERE B = 30"));
+        statement.executeUpdate("CREATE TABLE BIG_T (V BIGINT PRIMARY KEY)");
+        statement.executeUpdate("INSERT INTO BIG_T VALUES (9007199254740993)");
+        try (var query = connection.prepareStatement("SELECT COUNT(*) FROM BIG_T WHERE V = ?")) {
+            query.setDouble(1, 9007199254740992d);
+            try (var found = query.executeQuery()) {
+                assert found.next();
+                equal("floating comparison rounding", 1, found.getLong(1));
+            }
+        }
+        statement.executeUpdate("CREATE TABLE UN_T (A INT, B INT, V INT)");
+        statement.executeUpdate("CREATE UNIQUE INDEX UN_AB ON UN_T (A, B)");
+        statement.executeUpdate("INSERT INTO UN_T VALUES (1, NULL, 0), (1, NULL, 1)");
+        equal("nullable unique prefix", 2, count(statement, "SELECT COUNT(*) FROM UN_T WHERE A = 1"));
+        equal("nullable unique update", 2, statement.executeUpdate("UPDATE UN_T SET V = 2 WHERE A = 1"));
+        equal("nullable unique delete", 2, statement.executeUpdate("DELETE FROM UN_T WHERE A = 1"));
+    }
+}
+
+static long count(java.sql.Statement statement, String sql) throws Exception {
+    try (var rows = statement.executeQuery(sql)) {
+        if (!rows.next()) throw new AssertionError("missing count");
+        return rows.getLong(1);
     }
 }
 

@@ -8,6 +8,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.NoSuchElementException;
 import java.util.Objects;
+import java.util.concurrent.atomic.LongAdder;
 
 /// An immutable, on-heap B+ tree. Pages hold at most 32 entries or children,
 /// keeping each copied page bounded; non-root pages hold at least 16.
@@ -45,29 +46,51 @@ public final class PagedIndex<K, V> {
     private record Split<K, V>(Page<K, V> left, Page<K, V> right) {}
     private record Frame<K, V>(Branch<K, V> branch, int child) {}
 
+    private static final class Metrics {
+        final LongAdder visits = new LongAdder();
+        final LongAdder pages = new LongAdder();
+        final LongAdder entries = new LongAdder();
+    }
+
+    public record Statistics(long pageVisits, long pagesCreated, long entriesCopied) {}
+
     private final Comparator<? super K> comparator;
     private final Page<K, V> root;
     private final int size;
+    private final Metrics metrics;
 
     public PagedIndex(Comparator<? super K> comparator) {
-        this(comparator, null, 0);
+        this(comparator, null, 0, new Metrics());
     }
 
-    private PagedIndex(Comparator<? super K> comparator, Page<K, V> root, int size) {
+    private PagedIndex(Comparator<? super K> comparator, Page<K, V> root, int size, Metrics metrics) {
         this.comparator = Objects.requireNonNull(comparator);
         this.root = root;
         this.size = size;
+        this.metrics = metrics;
     }
 
     public int size() { return size; }
+
+    public Statistics statistics() {
+        return new Statistics(metrics.visits.sum(), metrics.pages.sum(), metrics.entries.sum());
+    }
+
+    private <P extends Page<K, V>> P created(P page) {
+        metrics.pages.increment();
+        metrics.entries.add(page.size());
+        return page;
+    }
 
     public V get(K key) {
         Objects.requireNonNull(key);
         var page = root;
         while (page instanceof Branch<K, V> branch) {
+            metrics.visits.increment();
             page = branch.children().get(child(branch, key));
         }
         if (page == null) return null;
+        metrics.visits.increment();
         var leaf = (Leaf<K, V>) page;
         var index = lowerBound(leaf.keys(), key);
         return index < leaf.size() && comparator.compare(leaf.keys().get(index), key) == 0
@@ -79,12 +102,12 @@ public final class PagedIndex<K, V> {
         Objects.requireNonNull(value);
         var existed = get(key) != null;
         if (root == null) {
-            return new PagedIndex<>(comparator, new Leaf<>(List.of(key), List.of(value)), 1);
+            return new PagedIndex<>(comparator, created(new Leaf<>(List.of(key), List.of(value))), 1, metrics);
         }
         var split = insert(root, key, value);
         var updated = split.right() == null ? split.left()
-                : new Branch<>(List.of(split.left(), split.right()));
-        return new PagedIndex<>(comparator, updated, existed ? size : size + 1);
+                : created(new Branch<>(List.of(split.left(), split.right())));
+        return new PagedIndex<>(comparator, updated, existed ? size : size + 1, metrics);
     }
 
     public PagedIndex<K, V> remove(K key) {
@@ -95,10 +118,11 @@ public final class PagedIndex<K, V> {
             updated = branch.children().getFirst();
         }
         if (updated instanceof Leaf<K, V> leaf && leaf.size() == 0) updated = null;
-        return new PagedIndex<>(comparator, updated, size - 1);
+        return new PagedIndex<>(comparator, updated, size - 1, metrics);
     }
 
     private Split<K, V> insert(Page<K, V> page, K key, V value) {
+        metrics.visits.increment();
         if (page instanceof Leaf<K, V> leaf) {
             var keys = new ArrayList<>(leaf.keys());
             var values = new ArrayList<>(leaf.values());
@@ -110,10 +134,10 @@ public final class PagedIndex<K, V> {
                 keys.add(at, key);
                 values.add(at, value);
             }
-            if (keys.size() <= CAPACITY) return new Split<>(new Leaf<>(keys, values), null);
+            if (keys.size() <= CAPACITY) return new Split<>(created(new Leaf<>(keys, values)), null);
             var middle = keys.size() / 2;
-            return new Split<>(new Leaf<>(keys.subList(0, middle), values.subList(0, middle)),
-                    new Leaf<>(keys.subList(middle, keys.size()), values.subList(middle, values.size())));
+            return new Split<>(created(new Leaf<>(keys.subList(0, middle), values.subList(0, middle))),
+                    created(new Leaf<>(keys.subList(middle, keys.size()), values.subList(middle, values.size()))));
         }
         var branch = (Branch<K, V>) page;
         var at = child(branch, key);
@@ -121,20 +145,21 @@ public final class PagedIndex<K, V> {
         var split = insert(children.get(at), key, value);
         children.set(at, split.left());
         if (split.right() != null) children.add(at + 1, split.right());
-        if (children.size() <= CAPACITY) return new Split<>(new Branch<>(children), null);
+        if (children.size() <= CAPACITY) return new Split<>(created(new Branch<>(children)), null);
         var middle = children.size() / 2;
-        return new Split<>(new Branch<>(children.subList(0, middle)),
-                new Branch<>(children.subList(middle, children.size())));
+        return new Split<>(created(new Branch<>(children.subList(0, middle))),
+                created(new Branch<>(children.subList(middle, children.size()))));
     }
 
     private Page<K, V> delete(Page<K, V> page, K key) {
+        metrics.visits.increment();
         if (page instanceof Leaf<K, V> leaf) {
             var keys = new ArrayList<>(leaf.keys());
             var values = new ArrayList<>(leaf.values());
             var at = lowerBound(keys, key);
             keys.remove(at);
             values.remove(at);
-            return new Leaf<>(keys, values);
+            return created(new Leaf<>(keys, values));
         }
         var branch = (Branch<K, V>) page;
         var at = child(branch, key);
@@ -147,7 +172,7 @@ public final class PagedIndex<K, V> {
             if (pair.right() == null) children.remove(left + 1);
             else children.set(left + 1, pair.right());
         }
-        return new Branch<>(children);
+        return created(new Branch<>(children));
     }
 
     private Split<K, V> rebalance(Page<K, V> left, Page<K, V> right) {
@@ -158,13 +183,13 @@ public final class PagedIndex<K, V> {
             keys.addAll(second.keys());
             var values = new ArrayList<>(first.values());
             values.addAll(second.values());
-            return new Split<>(new Leaf<>(keys.subList(0, middle), values.subList(0, middle)),
-                    middle == total ? null : new Leaf<>(keys.subList(middle, total), values.subList(middle, total)));
+            return new Split<>(created(new Leaf<>(keys.subList(0, middle), values.subList(0, middle))),
+                    middle == total ? null : created(new Leaf<>(keys.subList(middle, total), values.subList(middle, total))));
         }
         var children = new ArrayList<>(((Branch<K, V>) left).children());
         children.addAll(((Branch<K, V>) right).children());
-        return new Split<>(new Branch<>(children.subList(0, middle)),
-                middle == total ? null : new Branch<>(children.subList(middle, total)));
+        return new Split<>(created(new Branch<>(children.subList(0, middle))),
+                middle == total ? null : created(new Branch<>(children.subList(middle, total))));
     }
 
     private int lowerBound(List<K> keys, K key) {
@@ -199,11 +224,13 @@ public final class PagedIndex<K, V> {
             {
                 var page = root;
                 while (page instanceof Branch<K, V> branch) {
+                    metrics.visits.increment();
                     var at = start == null ? 0 : child(branch, start);
                     path.push(new Frame<>(branch, at));
                     page = branch.children().get(at);
                 }
                 leaf = (Leaf<K, V>) page;
+                if (leaf != null) metrics.visits.increment();
                 position = leaf == null || start == null ? 0 : lowerBound(leaf.keys(), start);
                 advance();
             }
@@ -217,12 +244,14 @@ public final class PagedIndex<K, V> {
                         if (index < frame.branch().size()) {
                             path.push(new Frame<>(frame.branch(), index));
                             next = frame.branch().children().get(index);
+                            metrics.visits.increment();
                             break;
                         }
                     }
                     while (next instanceof Branch<K, V> branch) {
                         path.push(new Frame<>(branch, 0));
                         next = branch.children().getFirst();
+                        metrics.visits.increment();
                     }
                     leaf = (Leaf<K, V>) next;
                     position = 0;

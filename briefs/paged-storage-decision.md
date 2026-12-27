@@ -20,28 +20,28 @@ to make constraint checks proportional to changed keys and matching child
 rows, accepting extra retained memory and keeping the indexes private to the
 single writer.
 
-## ADR: Share exact constraint indexes with query execution
+## ADR: Version physical query indexes
 
 **Status:** Accepted
 
 In the context of primary and unique lookups, non-unique SQL indexes, and
 range predicates, we have decided to evolve `ConstraintIndexes` into the
-authoritative logical-index registry.  Its hash maps preserve exact constraint
-equality and O(1) duplicate-owner lookup; each index also maintains an ordered
-view for SQL range traversal and leftmost-prefix searches.  A row ID is stored
-in the affected index entry, never a complete row.  This is one logical index
-with two physical access paths: the hash map preserves the existing
-`Object.equals` constraint semantics; the ordered map compares according to
-SQL `ValueOrder`.  Both currently retain row-ID references, so the ordered
-view has a real memory cost.  The per-entry memory cost has not yet been
-measured and remains an acceptance item.
+logical-index registry. Its hash maps preserve exact constraint equality and
+duplicate-owner lookup. A separate immutable paged B+ tree supplies ordered
+query access; both structures retain row-ID references and their memory cost
+has not yet been measured. Constraint maps exclude NULL keys; physical trees
+include them. A row ID breaks ties between duplicate physical keys.
 
 The query and mutation selectors use an index only for a supported
 equality, range or leftmost-prefix predicate.  Every returned candidate row is
 checked by the original WHERE expression before it is changed or returned.
 Unsupported expressions and joins continue to use the existing scan path.
-Other connections fall back to the committed row scan while the writer is
-mutating indexes; the writer may use its own current index state.
+Readers capture committed roots with schema and rows under the publication
+monitor. The writer uses private roots and records prior roots for undo and
+savepoints. Before journaling, it prepares an immutable root directory; after
+the journal succeeds, the existing publication lock protects the root, row,
+and schema publication. Abort and failed-statement cleanup discard private
+roots. Recovery rebuilds derived roots from restored rows and schema.
 
 ### Alternatives considered
 
@@ -51,11 +51,9 @@ mutating indexes; the writer may use its own current index state.
 | H2 MVStore/MVMap-style persistent tree | logarithmic | logarithmic seek plus matching entries | logarithmic path copy | immutable shared nodes fit reader snapshots | moderate/high |
 | ART | near-constant for short keys | ordered traversal | key-length dependent | pointer-heavy nodes; good prefix behavior | high |
 | Java hash map | expected constant | full scan | expected constant | cheap exact structure; snapshot needs isolation | low |
-| Java ordered map (chosen auxiliary path) | logarithmic | logarithmic seek plus matching entries | logarithmic | duplicates row-ID references beside exact constraint map; snapshot overhead not measured | low/moderate |
+| Paged copy-on-write B+ tree (chosen query path) | logarithmic | logarithmic seek plus matching entries | logarithmic path copy | shares unchanged pages; duplicates row-ID references beside exact maps | moderate |
 
-The ordered map is an incremental Java `TreeMap` auxiliary path, not a paged
-B+ tree or persistent tree.  In-place writer changes are undone through the
-existing unit-of-work undo stack.  It does not yet provide immutable
-incremental index snapshots; non-writer readers avoid observing that mutable
-state and scan their committed row snapshot instead.  Persistent ordered
-snapshots and measured retained-memory costs remain follow-up work.
+Tree pages hold at most 32 entries or children. Immutable pages are shared
+between versions; traversal uses an ancestor stack rather than sibling links.
+Writer-only exact and reverse foreign-key maps remain in place to preserve
+constraint equality. Floating-point bounds conservatively fall back to scans.

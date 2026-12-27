@@ -37,9 +37,15 @@ public class StoredRows {
     long undoRecords;
     long undoPayloadRows;
     long fullTableMaterializations;
-    long fullTableScans;
-    long rowsExamined;
+    static final class QueryMetrics {
+        final java.util.concurrent.atomic.LongAdder scans = new java.util.concurrent.atomic.LongAdder();
+        final java.util.concurrent.atomic.LongAdder rowsExamined = new java.util.concurrent.atomic.LongAdder();
+    }
+
+    QueryMetrics queryMetrics;
     ConstraintIndexes constraintIndexes = new ConstraintIndexes();
+    PhysicalIndexes physicalIndexes = new PhysicalIndexes();
+    Map<String, PhysicalIndexes.Root> capturedIndexes;
 
     /// Slot numbers are scoped by the table's non-reusable identifier.
     public record RowId(String tableId, long slot) {
@@ -58,25 +64,26 @@ public class StoredRows {
             long exactKeyRemovals, long constraintIndexRebuilds, long checkEvaluations, long reverseRowsVisited,
             long indexReconciliations, long reconciliationTables, long reconciliationConstraints,
             long relationshipVisits, long deltaEntriesExamined, long physicalIndexLookups,
-            long candidateRowIds, long fullTableScans, long rowsExamined) {
+            long candidateRowIds, long fullTableScans, long rowsExamined,
+            long indexSnapshotCaptures, long indexPageVisits, long indexPagesCreated, long indexEntriesCopied) {
     }
 
     public StoredRows() {
+        this.queryMetrics = new QueryMetrics();
     }
 
-    private StoredRows(Map<String, PagedRows.Snapshot> confirmed) {
-        this.confirmed = confirmed;
-    }
-
-    private StoredRows(Map<String, PagedRows.Snapshot> confirmed, ConstraintIndexes indexes) {
+    private StoredRows(Map<String, PagedRows.Snapshot> confirmed, ConstraintIndexes indexes,
+            Map<String, PhysicalIndexes.Root> capturedIndexes, QueryMetrics queryMetrics) {
         this.confirmed = confirmed;
         this.constraintIndexes = indexes;
+        this.capturedIndexes = capturedIndexes;
+        this.queryMetrics = queryMetrics;
     }
 
     /// Captures a reader's immutable committed directory; a writer keeps its own live editors.
     public StoredRows seenBy(UnitOfWork viewer) {
-        return viewer != null && this.writer == viewer ? this
-                : new StoredRows(this.confirmed, this.constraintIndexes.copy());
+        return viewer != null && (this.writer == viewer || this.indexWriter == viewer) ? this
+                : new StoredRows(this.confirmed, this.constraintIndexes, this.physicalIndexes.capture(), this.queryMetrics);
     }
 
     /// Called by the writer or after it ends, not concurrently with mutation.
@@ -94,6 +101,14 @@ public class StoredRows {
             directory += accounting.copiedDirectoryNodes();
             retained += editor.pages.size();
         }
+        long indexVisits = 0, indexPages = 0, indexEntries = 0;
+        var indexRoots = this.indexWriter == null ? this.physicalIndexes.committed : this.physicalIndexes.working;
+        for (var root : indexRoots.values()) {
+            var stats = root.tree().statistics();
+            indexVisits += stats.pageVisits();
+            indexPages += stats.pagesCreated();
+            indexEntries += stats.entriesCopied();
+        }
         return new Statistics(created, copied, references, directory, retained, this.undoRecords, this.undoPayloadRows,
                 this.fullTableMaterializations, this.confirmed.size(), this.nextSlots.size(),
                 this.constraintIndexes.lookups, this.constraintIndexes.insertions, this.constraintIndexes.removals,
@@ -101,8 +116,9 @@ public class StoredRows {
                 this.constraintIndexes.reverseRowsVisited, this.constraintIndexes.reconciliations,
                 this.constraintIndexes.reconciliationTables, this.constraintIndexes.reconciliationConstraints,
                 this.constraintIndexes.relationshipVisits, this.constraintIndexes.deltaEntries,
-                this.constraintIndexes.queryIndexLookups, this.constraintIndexes.candidateRowIds,
-                this.fullTableScans, this.rowsExamined);
+                this.constraintIndexes.queryIndexLookups.sum(), this.constraintIndexes.candidateRowIds.sum(),
+                this.queryMetrics.scans.sum(), this.queryMetrics.rowsExamined.sum(), this.physicalIndexes.captures.sum(),
+                indexVisits, indexPages, indexEntries);
     }
 
     public synchronized void follow(Definitions definitions) {
@@ -113,6 +129,7 @@ public class StoredRows {
             throw new IllegalStateException("Row storage already belongs to another database");
         }
         this.constraintIndexes.reconcile(definitions, this, null);
+        this.physicalIndexes.reconcile(definitions, this, null);
         definitions.constraintIndexesChangedWith(this::reconcileConstraintIndexes);
         definitions.discardRemovedRowsWith(this::discard);
         this.definitions = definitions;
@@ -121,6 +138,7 @@ public class StoredRows {
     void reconcileConstraintIndexes(UnitOfWork unit, Definitions definitions) {
         if (unit != null) markIndexWriter(unit);
         this.constraintIndexes.reconcile(definitions, this, unit);
+        this.physicalIndexes.reconcile(definitions, this, unit);
     }
 
     void requireValidConstraintDelta(Table table, List<ConstraintIndexes.Change> changes) {
@@ -130,11 +148,13 @@ public class StoredRows {
     void applyConstraintDelta(UnitOfWork unit, Table table, List<ConstraintIndexes.Change> changes) {
         markIndexWriter(unit);
         this.constraintIndexes.apply(unit, table, changes);
+        this.physicalIndexes.apply(unit, table, changes);
     }
 
     void markIndexWriter(UnitOfWork unit) {
         if (this.indexWriter == unit) return;
         this.indexWriter = unit;
+        this.physicalIndexes.changing(unit);
         unit.onEnd(() -> {
             if (this.indexWriter == unit) this.indexWriter = null;
         });
@@ -190,8 +210,8 @@ public class StoredRows {
 
     /// Returns candidate stable row IDs for one safe physical-index predicate, or null when no index applies.
     public List<RowId> indexedRows(Table table, UnitOfWork viewer, Expression condition, List<Object> parameters) {
-        if (this.indexWriter != null && this.indexWriter != viewer) return null;
-        var ids = this.constraintIndexes.search(table, condition, parameters);
+        var roots = this.capturedIndexes != null ? this.capturedIndexes : this.physicalIndexes.view(viewer);
+        var ids = this.constraintIndexes.search(table, condition, parameters, roots);
         if (ids == null) return null;
         return ids.stream()
                 .filter(id -> view(table, viewer).get(id.slot()) != null)
@@ -200,21 +220,19 @@ public class StoredRows {
     }
 
     public void fullTableScan(Table table, UnitOfWork viewer) {
-        this.fullTableScans++;
-        this.rowsExamined += view(table, viewer).size();
+        this.queryMetrics.scans.increment();
+        this.queryMetrics.rowsExamined.add(view(table, viewer).size());
     }
 
     /// Returns stable row IDs in the declared order for an existing index hint.
     public List<RowId> hintedRows(Table table, UnitOfWork viewer, List<String> columns) {
-        if (this.indexWriter != null && this.indexWriter != viewer) return null;
+        var roots = this.capturedIndexes != null ? this.capturedIndexes : this.physicalIndexes.view(viewer);
         var positions = columns.stream().map(column -> table.position(column) - 1).toList();
         for (var spec : ConstraintIndexes.specs(table)) {
             if (!spec.positions().equals(positions)) continue;
-            var index = this.constraintIndexes.indexes.get(spec.id());
+            var index = roots.get(spec.id());
             if (index == null) continue;
-            var result = new ArrayList<RowId>();
-            index.ordered.forEach((key, rows) -> result.addAll(rows));
-            return result;
+            return PhysicalIndexes.ordered(index);
         }
         return null;
     }

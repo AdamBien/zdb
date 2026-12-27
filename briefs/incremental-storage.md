@@ -133,9 +133,9 @@ An SQL value such as `id = 260` is **not** the internal slot number.
 ### Query indexes
 
 The existing exact hash maps were **not replaced**. Each primary key, UNIQUE
-constraint, and SQL index now also has a `TreeMap` ordered by its indexed
-values. Both maps hold row IDs, not copies of rows. The hash map keeps the
-existing exact constraint checks; the TreeMap helps find query candidates.
+constraint, and SQL index also has a paged, copy-on-write B+ tree ordered by
+its indexed values. Both structures hold row IDs, not copies of rows. The hash
+map keeps the existing exact constraint checks; the tree finds query candidates.
 Keeping both costs extra memory, which has not yet been measured.
 
 For example:
@@ -167,12 +167,10 @@ may first find WHERE candidates, which are then filtered in the hinted order.
 If index traversal is unavailable, ZDB scans and sorts instead. An unknown
 hint is rejected. Use `ORDER BY` when a particular result order is required.
 
-**Limitations:** A row with NULL in any indexed column is absent from both
-maps. An index lookup or hint can therefore omit such rows, including rows
-that match a composite index's leading prefix; the WHERE recheck cannot
-recover them. While a writer is changing indexes, other connections scan
-their committed rows instead of using those indexes. Immutable incremental
-index snapshots are not yet implemented.
+Physical entries include NULL components; constraint maps still exclude them.
+Readers keep the committed tree roots while a writer changes private roots.
+Floating-point bounds and some unsupported comparisons use a scan to avoid
+missing rows when SQL comparison differs from index ordering.
 
 ## Constraint checks
 
