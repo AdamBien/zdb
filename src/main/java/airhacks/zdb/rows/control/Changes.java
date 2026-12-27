@@ -1,6 +1,8 @@
 package airhacks.zdb.rows.control;
 
 import static airhacks.zdb.rows.Requirement.Rn.*;
+import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -9,12 +11,11 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.function.Predicate;
 import java.util.stream.Collectors;
-import java.util.stream.IntStream;
 import java.util.stream.Stream;
+import java.util.stream.StreamSupport;
 import airhacks.zdb.query.control.Answering;
 import airhacks.zdb.query.control.Expression;
 import airhacks.zdb.query.control.Question;
-import airhacks.zdb.query.control.QuestionReader;
 import airhacks.zdb.query.control.Scope;
 import airhacks.zdb.query.entity.Cursor;
 import airhacks.zdb.rows.Requirement;
@@ -29,8 +30,8 @@ import airhacks.zdb.schema.entity.Schema;
 import airhacks.zdb.schema.entity.Table;
 import airhacks.zdb.transactions.entity.UnitOfWork;
 
-/// Adds, changes and removes rows. A statement first drafts the new rows of every table it touches,
-/// then checks the draft against the definitions, and keeps it only when every check passes.
+/// Adds, changes and removes rows. A statement drafts only its changed slots, checks the resulting
+/// logical table views, and keeps the changes only when every check passes.
 /// A stated value is a computed value of `query` or the marker [ValueReader#DEFAULT]; `query` also names the rows of a condition.
 public class Changes {
 
@@ -46,6 +47,7 @@ public class Changes {
     public Changes(Definitions definitions, StoredRows stored) {
         this.definitions = definitions;
         this.stored = stored;
+        stored.follow(definitions);
         definitions.checkExistingRowsWith(this::requireFitting);
     }
 
@@ -66,6 +68,8 @@ public class Changes {
         var rows = draft.rows(target);
         table.keys().stream().filter(key -> addedNames.contains(key.name()))
                 .forEach(key -> requireDistinct(rows, target.positions(key.columns()), key.name(), table.name()));
+        table.indexes().stream().filter(index -> index.noSharedValues() && addedNames.contains(index.name()))
+                .forEach(index -> ConstraintIndexes.requireFitting(table, index, rows));
         table.constraints().stream().filter(constraint -> addedNames.contains(constraint.name()))
                 .forEach(constraint -> requireFitting(draft, target, constraint));
     }
@@ -75,8 +79,11 @@ public class Changes {
         if (constraint.isForeignKey() && !unmatched(draft, new Reference(target, constraint)).isEmpty()) {
             throw Reason.FOREIGN_KEY_NOT_MATCHED.of(constraint.name(), tableName);
         }
-        if (!constraint.isForeignKey() && violations(draft, target, constraint) > 0) {
-            throw Reason.CHECK_NOT_MET.of(constraint.name(), tableName, violations(draft, target, constraint));
+        if (!constraint.isForeignKey()) {
+            var violations = violations(draft, target, constraint);
+            if (violations > 0) {
+                throw Reason.CHECK_NOT_MET.of(constraint.name(), tableName, violations);
+            }
         }
     }
 
@@ -91,12 +98,14 @@ public class Changes {
     }
 
     /// As in Derby, a row violates a check only when the condition of the check is false for it.
-    static long violations(Draft draft, Target target, Constraint check) {
-        var condition = QuestionReader.of(check.check()).wholeExpression();
+    long violations(Draft draft, Target target, Constraint check) {
+        var condition = Changes.this.stored.constraintIndexes.check(check).expression();
         var scope = target.scope(target.table().name());
         var calculation = draft.answering.calculation();
-        return draft.rows(target).stream().map(row -> calculation.value(condition, scope.with(row.values())))
-                .filter(Boolean.FALSE::equals).count();
+        return draft.rows(target).stream().filter(row -> {
+            Changes.this.stored.checkEvaluated();
+            return Boolean.FALSE.equals(calculation.value(condition, scope.with(row.values())));
+        }).count();
     }
 
     record Target(Schema schema, Table table) {
@@ -119,13 +128,16 @@ public class Changes {
     record Reference(Target child, Constraint foreignKey) {
     }
 
+    record ParentView(Map<Long, ConstraintIndexes.Change> changes, Set<List<Object>> finalKeys) {
+    }
+
     /// The new rows of the tables one statement touches, as the unit of work would see them.
     class Draft {
 
         UnitOfWork unit;
         Definitions visible;
         Map<String, Target> touched = new LinkedHashMap<>();
-        Map<String, List<Row>> changed = new LinkedHashMap<>();
+        Map<String, TableDraft> changed = new LinkedHashMap<>();
         Answering answering;
 
         /// The unit of work takes the writer role before it reads a row, so it never changes rows that another writer replaces meanwhile.
@@ -156,16 +168,119 @@ public class Changes {
 
         List<Row> rows(Target target) {
             var id = target.table().id();
-            return this.changed.containsKey(id) ? this.changed.get(id) : Changes.this.stored.of(target.table(), this.unit);
+            return this.changed.containsKey(id) ? this.changed.get(id).rows() : Changes.this.stored.of(target.table(), this.unit);
         }
 
-        void put(Target target, List<Row> rows) {
+        TableDraft table(Target target) {
+            return this.changed.computeIfAbsent(target.table().id(),
+                    _ -> new TableDraft(Changes.this.stored.view(target.table(), this.unit)));
+        }
+
+        Row row(Target target, long slot) {
+            var changedTable = this.changed.get(target.table().id());
+            return changedTable == null ? Changes.this.stored.view(target.table(), this.unit).get(slot)
+                    : changedTable.get(slot);
+        }
+
+        Iterable<RowStorage.Entry> entries(Target target) {
+            return table(target).entries();
+        }
+
+        Iterable<RowStorage.Entry> indexedEntries(Target target, Expression condition) {
+            var ids = this.answering.indexedRows(target.table(), condition);
+            if (ids == null) {
+                Changes.this.stored.fullTableScan(target.table(), this.unit);
+                return table(target).entries();
+            }
+            return () -> ids.stream()
+                    .map(id -> new RowStorage.Entry(id.slot(), table(target).get(id.slot())))
+                    .filter(entry -> entry.row() != null)
+                    .iterator();
+        }
+
+        void touch(Target target) {
             this.touched.put(target.table().id(), target);
-            this.changed.put(target.table().id(), List.copyOf(rows));
+            table(target);
+        }
+
+        void set(Target target, long slot, Row row) {
+            touch(target);
+            table(target).set(slot, row, false);
+        }
+
+        void add(Target target, Row row) {
+            touch(target);
+            var slot = Changes.this.stored.allocate(this.unit, target.table());
+            table(target).set(slot, row, true);
         }
 
         void keep() {
-            Changes.this.stored.replace(this.unit, this.changed);
+            var position = this.unit.position();
+            try {
+                this.changed.forEach((id, table) -> {
+                    if (!table.changes.isEmpty()) {
+                        var target = this.touched.get(id);
+                        Changes.this.stored.applyConstraintDelta(this.unit, target.table(), table.indexChanges());
+                    }
+                });
+                this.changed.forEach((id, table) -> table.changes.forEach((slot, row) -> {
+                    if (row != null || table.base.get(slot) != null) {
+                        Changes.this.stored.set(this.unit, id, slot, row);
+                    }
+                }));
+            } catch (RuntimeException failure) {
+                this.unit.undoTo(position);
+                throw failure;
+            }
+        }
+
+        class TableDraft {
+            RowStorage.View base;
+            Map<Long, Row> changes = new LinkedHashMap<>();
+            List<Long> added = new ArrayList<>();
+            int size;
+
+            TableDraft(RowStorage.View base) {
+                this.base = base;
+                this.size = base.size();
+            }
+
+            Row get(long slot) {
+                return this.changes.containsKey(slot) ? this.changes.get(slot) : this.base.get(slot);
+            }
+
+            void set(long slot, Row value, boolean insertion) {
+                var previous = get(slot);
+                if (previous == null && value != null) {
+                    this.size++;
+                } else if (previous != null && value == null) {
+                    this.size--;
+                }
+                if (insertion) {
+                    this.added.add(slot);
+                }
+                this.changes.put(slot, value);
+            }
+
+            Iterable<RowStorage.Entry> entries() {
+                return () -> Stream.concat(
+                        StreamSupport.stream(this.base.entries().spliterator(), false)
+                                .map(entry -> new RowStorage.Entry(entry.slot(), get(entry.slot()))),
+                        this.added.stream().map(slot -> new RowStorage.Entry(slot, get(slot))))
+                        .filter(entry -> entry.row() != null).iterator();
+            }
+
+            List<Row> rows() {
+                return StoredRows.rows(() -> this.size, this::entries);
+            }
+
+            List<ConstraintIndexes.Change> indexChanges() {
+                Changes.this.stored.constraintIndexes.deltaEntries += this.changes.size();
+                return this.changes.entrySet().stream()
+                        .map(entry -> new ConstraintIndexes.Change(entry.getKey(), this.base.get(entry.getKey()),
+                                get(entry.getKey())))
+                        .toList();
+            }
         }
     }
 
@@ -228,7 +343,8 @@ public class Changes {
         var named = columnNames.isEmpty() ? table.columns().stream().map(Column::name).toList() : columnNames;
         requireColumns(target, named);
         var added = given.stream().map(values -> newRow(table, named, values)).toList();
-        draft.put(target, Stream.concat(draft.rows(target).stream(), added.stream()).toList());
+        draft.touch(target);
+        added.forEach(row -> draft.add(target, row));
         check(draft, target, ADD);
         draft.keep();
         return added.size();
@@ -278,14 +394,17 @@ public class Changes {
         var scope = target.scope(exposedName);
         requireNewValues(draft, target, scope, newValues);
         draft.validate(condition, scope);
-        var rows = draft.rows(target);
-        var named = rows.stream().map(row -> draft.holds(condition, scope, row)).toList();
-        draft.put(target, IntStream.range(0, rows.size())
-                .mapToObj(index -> named.get(index) ? changed(draft, target, scope, rows.get(index), newValues) : rows.get(index))
-                .toList());
+        draft.touch(target);
+        long count = 0;
+        for (var entry : draft.indexedEntries(target, condition)) {
+            if (draft.holds(condition, scope, entry.row())) {
+                draft.set(target, entry.slot(), changed(draft, target, scope, entry.row(), newValues));
+                count++;
+            }
+        }
         check(draft, target, CHANGE);
         draft.keep();
-        return Outcome.of(named.stream().filter(Boolean::booleanValue).count());
+        return Outcome.of(count);
     }
 
     /// As Derby, rejects a new value that cannot go into its column also when the table has no row to change.
@@ -324,18 +443,24 @@ public class Changes {
         var target = target(draft.visible, name);
         var scope = target.scope(exposedName);
         draft.validate(condition, scope);
-        var named = draft.rows(target).stream().filter(row -> draft.holds(condition, scope, row)).toList();
-        remove(draft, target, row -> named.stream().anyMatch(candidate -> candidate == row));
+        var count = remove(draft, target, condition, entry -> draft.holds(condition, scope, entry.row()));
         check(draft, target, REMOVE);
         draft.keep();
-        return Outcome.of(named.size());
+        return Outcome.of(count);
     }
 
     /// The stored row the cursor is on, as the unit of work sees it now.
     @Requirement(R6_3)
-    Row currentRow(Draft draft, Target target, Cursor cursor) {
-        var current = cursor.current().orElseThrow(Reason.NO_CURRENT_ROW::of);
-        return draft.rows(target).stream().filter(current::equals).findFirst().orElseThrow(Reason.NO_CURRENT_ROW::of);
+    RowStorage.Entry currentRow(Draft draft, Target target, Cursor cursor) {
+        var id = cursor.currentId().orElseThrow(Reason.NO_CURRENT_ROW::of);
+        if (!id.tableId().equals(target.table().id())) {
+            throw Reason.NO_CURRENT_ROW.of();
+        }
+        var row = draft.table(target).get(id.slot());
+        if (row == null) {
+            throw Reason.NO_CURRENT_ROW.of();
+        }
+        return new RowStorage.Entry(id.slot(), row);
     }
 
     @Requirement({ R6_1, R6_4 })
@@ -348,11 +473,10 @@ public class Changes {
         var scope = target.scope(target.table().name());
         requireNewValues(draft, target, scope, newValues);
         var current = currentRow(draft, target, cursor);
-        var changed = changed(draft, target, scope, current, newValues);
-        draft.put(target, draft.rows(target).stream().map(row -> row == current ? changed : row).toList());
+        var changed = changed(draft, target, scope, current.row(), newValues);
+        draft.set(target, current.slot(), changed);
         check(draft, target, CHANGE);
         draft.keep();
-        cursor.currentChangedTo(changed);
         return Outcome.withoutNote(1);
     }
 
@@ -364,35 +488,97 @@ public class Changes {
             throw Reason.NOT_TABLE_OF_CURSOR_TO_REMOVE.of(name.asTyped(), cursor.name());
         }
         var current = currentRow(draft, target, cursor);
-        remove(draft, target, row -> row == current);
+        remove(draft, target, entry -> entry.slot() == current.slot());
         check(draft, target, REMOVE);
         draft.keep();
         cursor.currentRemoved();
         return Outcome.withoutNote(1);
     }
 
-    void remove(Draft draft, Target target, Predicate<Row> matches) {
-        var rows = draft.rows(target);
-        var removed = rows.stream().filter(matches).toList();
-        if (removed.isEmpty()) {
-            return;
+    long remove(Draft draft, Target target, Predicate<RowStorage.Entry> matches) {
+        return remove(draft, target, null, matches);
+    }
+
+    long remove(Draft draft, Target target, Expression condition, Predicate<RowStorage.Entry> matches) {
+        var references = references(draft.visible, target);
+        var removed = new ArrayList<Row>();
+        long count = 0;
+        var entries = condition == null ? draft.entries(target) : draft.indexedEntries(target, condition);
+        for (var entry : entries) {
+            if (matches.test(entry)) {
+                if (!references.isEmpty()) {
+                    removed.add(entry.row());
+                }
+                draft.set(target, entry.slot(), null);
+                count++;
+            }
         }
-        draft.put(target, rows.stream().filter(Predicate.not(matches)).toList());
-        references(draft.visible, target).forEach(reference -> followRemoval(draft, reference, target, removed));
+        if (count != 0) {
+            references.forEach(reference -> followRemoval(draft, reference, target, removed));
+        }
+        return count;
     }
 
     void followRemoval(Draft draft, Reference reference, Target parent, List<Row> removed) {
         var foreignKey = reference.foreignKey();
         var child = reference.child();
-        var removedKeys = keys(removed, parent.positions(foreignKey.referencedColumns()));
-        var positions = child.positions(foreignKey.columns());
-        Predicate<Row> orphaned = row -> row.key(positions).filter(removedKeys::contains).isPresent();
+        var foreignIndex = java.util.Objects.requireNonNull(this.stored.constraintIndexes.foreignIndexes.get(foreignKey.id()),
+                "Missing foreign-key index: " + foreignKey.id());
+        var spec = foreignIndex.spec;
+        var removedKeys = keys(removed, spec.parentPositions());
         switch (foreignKey.removalRule()) {
-            case CASCADE -> remove(draft, child, orphaned);
-            case SET_NULL -> draft.put(child, draft.rows(child).stream().map(row -> orphaned.test(row) ? detached(child.table(), row, positions) : row).toList());
+            case CASCADE -> {
+                var slots = new HashSet<Long>();
+                for (var key : removedKeys) {
+                    for (var slot : childSlots(draft, spec, key)) {
+                        var row = draft.row(child, slot);
+                        if (row != null && row.key(spec.childPositions()).filter(key::equals).isPresent()) {
+                            slots.add(slot);
+                        }
+                    }
+                }
+                removeSlots(draft, child, slots);
+            }
+            case SET_NULL -> {
+                for (var key : removedKeys) {
+                    var positions = spec.childPositions();
+                    for (var slot : childSlots(draft, spec, key)) {
+                        var row = draft.row(child, slot);
+                        if (row != null && row.key(positions).filter(key::equals).isPresent()) {
+                            draft.set(child, slot, detached(child.table(), row, positions));
+                        }
+                    }
+                }
+            }
             case null, default -> {
             }
         }
+    }
+
+    Set<Long> childSlots(Draft draft, ConstraintIndexes.ForeignSpec foreignKey, List<Object> key) {
+        var slots = this.stored.referencingRows(foreignKey.id(), key).stream()
+                .map(StoredRows.RowId::slot).collect(Collectors.toCollection(HashSet::new));
+        return slots;
+    }
+
+    long removeSlots(Draft draft, Target target, Set<Long> slots) {
+        var references = references(draft.visible, target);
+        var removed = new ArrayList<Row>();
+        long count = 0;
+        for (var slot : slots) {
+            var row = draft.row(target, slot);
+            if (row != null) {
+                if (!references.isEmpty()) {
+                    removed.add(row);
+                }
+                draft.set(target, slot, null);
+                count++;
+            }
+        }
+        if (count != 0) {
+            references.forEach(reference -> followRemoval(draft, reference, target, removed));
+        }
+        return count;
     }
 
     static Row detached(Table table, Row row, List<Integer> positions) {
@@ -414,19 +600,24 @@ public class Changes {
         if (references(draft.visible, target).stream().anyMatch(reference -> !reference.child().is(target))) {
             throw Reason.TABLE_TO_EMPTY_IS_REFERENCED.of(name.asTyped());
         }
-        draft.put(target, List.of());
+        for (var entry : draft.entries(target)) {
+            draft.set(target, entry.slot(), null);
+        }
         draft.keep();
         return Outcome.withoutNote(0);
     }
 
-    static List<Reference> references(Definitions visible, Target parent) {
-        return visible.schemas().stream().flatMap(schema -> references(schema, parent)).toList();
-    }
-
-    static Stream<Reference> references(Schema schema, Target parent) {
-        return schema.tables().values().stream().flatMap(table -> table.constraints().stream()
-                .filter(constraint -> constraint.pointsTo(parent.schema().name(), parent.table().name()))
-                .map(constraint -> new Reference(new Target(schema, table), constraint)));
+    List<Reference> references(Definitions visible, Target parent) {
+        var indexes = this.stored.constraintIndexes;
+        var incoming = indexes.incoming.getOrDefault(parent.table().id(), List.of());
+        indexes.relationshipVisits += incoming.size();
+        return incoming.stream().map(index -> {
+            var spec = index.spec;
+            var schema = visible.schema(spec.childSchema());
+            var table = java.util.Objects.requireNonNull(schema.tables().get(spec.childTable()),
+                    "Missing foreign-key child table: " + spec.childTable());
+            return new Reference(new Target(schema, table), spec.constraint());
+        }).toList();
     }
 
     static Set<List<Object>> keys(List<Row> rows, List<Integer> positions) {
@@ -437,28 +628,45 @@ public class Changes {
     @Requirement({ R2_2, R2_3, R2_4, R2_5, R2_6 })
     void check(Draft draft, Target statementTarget, String operation) {
         for (var target : List.copyOf(draft.touched.values())) {
-            requireDistinctKeys(draft, target);
+            var table = draft.changed.get(target.table().id());
+            if (table != null) {
+                this.stored.requireValidConstraintDelta(target.table(), table.indexChanges());
+            }
             target.table().constraints().stream().filter(constraint -> !constraint.isForeignKey())
                     .forEach(check -> requireCheck(draft, target, check));
             target.table().constraints().stream().filter(Constraint::isForeignKey)
-                    .forEach(foreignKey -> requireReferenced(draft, new Reference(target, foreignKey), statementTarget, operation));
+                    .forEach(foreignKey -> {
+                        this.stored.constraintIndexes.relationshipVisits++;
+                        requireReferenced(draft, new Reference(target, foreignKey), statementTarget, operation);
+                    });
             references(draft.visible, target)
                     .forEach(reference -> requireReferenced(draft, reference, statementTarget, operation));
         }
     }
 
-    static void requireCheck(Draft draft, Target target, Constraint check) {
-        if (violations(draft, target, check) > 0) {
+    void requireCheck(Draft draft, Target target, Constraint check) {
+        var compiled = this.stored.constraintIndexes.check(check);
+        var changed = draft.changed.get(target.table().id());
+        var violation = false;
+        if (compiled.rowLocal() && changed != null) {
+            var scope = target.scope(target.table().name());
+            var calculation = draft.answering.calculation();
+            for (var change : changed.indexChanges()) {
+                this.stored.constraintIndexes.deltaEntries++;
+                if (change.next() != null) {
+                    this.stored.checkEvaluated();
+                    if (Boolean.FALSE.equals(calculation.value(compiled.expression(), scope.with(change.next().values())))) {
+                        violation = true;
+                        break;
+                    }
+                }
+            }
+        } else {
+            violation = violations(draft, target, check) > 0;
+        }
+        if (violation) {
             throw Reason.CHECK_VIOLATED.of(target.schema().name() + "." + target.table().name(), check.name());
         }
-    }
-
-    static void requireDistinctKeys(Draft draft, Target target) {
-        var table = target.table();
-        var rows = draft.rows(target);
-        table.keys().forEach(key -> requireDistinct(rows, target.positions(key.columns()), key.name(), table.name()));
-        table.indexes().stream().filter(index -> index.noSharedValues())
-                .forEach(index -> requireDistinct(rows, target.positions(index.columns()), index.name(), table.name()));
     }
 
     static void requireDistinct(List<Row> rows, List<Integer> positions, String name, String tableName) {
@@ -471,10 +679,82 @@ public class Changes {
 
     void requireReferenced(Draft draft, Reference reference, Target statementTarget, String operation) {
         var foreignKey = reference.foreignKey();
-        var orphan = unmatched(draft, reference).stream().findFirst();
-        if (orphan.isPresent()) {
-            throw Reason.FOREIGN_KEY_VIOLATED.of(foreignKey.name(), statementTarget.table().name(), operation, keyText(orphan.get()));
+        var foreignIndex = java.util.Objects.requireNonNull(this.stored.constraintIndexes.foreignIndexes.get(foreignKey.id()),
+                "Missing foreign-key index: " + foreignKey.id());
+        var spec = foreignIndex.spec;
+        var childChanges = draft.changed.get(spec.childTableId());
+        var parentChanges = draft.changed.get(spec.parentTableId());
+        var parentView = parentView(parentChanges, spec);
+        if (childChanges != null) {
+            for (var change : childChanges.indexChanges()) {
+                this.stored.constraintIndexes.deltaEntries++;
+                if (change.next() == null) {
+                    continue;
+                }
+                var previousKey = change.previous() == null ? Optional.<List<Object>>empty()
+                        : change.previous().key(spec.childPositions());
+                var key = change.next().key(spec.childPositions());
+                if (previousKey.equals(key)) {
+                    continue;
+                }
+                if (key.isPresent() && !parentContains(spec, key.get(), parentView)) {
+                    foreignKeyViolation(foreignKey, statementTarget, operation, key.get());
+                }
+            }
         }
+        if (parentChanges == null) {
+            return;
+        }
+        for (var change : parentChanges.indexChanges()) {
+            this.stored.constraintIndexes.deltaEntries++;
+            var oldKey = change.previous() == null ? Optional.<List<Object>>empty()
+                    : change.previous().key(spec.parentPositions());
+            var newKey = change.next() == null ? Optional.<List<Object>>empty()
+                    : change.next().key(spec.parentPositions());
+            if (oldKey.isEmpty() || oldKey.equals(newKey)) {
+                continue;
+            }
+            var children = this.stored.referencingRows(foreignKey.id(), oldKey.get());
+            for (var childId : children) {
+                var row = draft.row(reference.child(), childId.slot());
+                if (row != null && row.key(spec.childPositions()).filter(oldKey.get()::equals).isPresent()
+                        && !parentContains(spec, oldKey.get(), parentView)) {
+                    foreignKeyViolation(foreignKey, statementTarget, operation, oldKey.get());
+                }
+            }
+        }
+    }
+
+    ParentView parentView(Draft.TableDraft changed, ConstraintIndexes.ForeignSpec foreignKey) {
+        if (changed == null) {
+            return null;
+        }
+        var changes = new HashMap<Long, ConstraintIndexes.Change>();
+        var keys = new HashSet<List<Object>>();
+        for (var change : changed.indexChanges()) {
+            this.stored.constraintIndexes.deltaEntries++;
+            changes.put(change.slot(), change);
+            if (change.next() != null) {
+                change.next().key(foreignKey.parentPositions()).ifPresent(keys::add);
+            }
+        }
+        return new ParentView(changes, keys);
+    }
+
+    boolean parentContains(ConstraintIndexes.ForeignSpec foreignKey, List<Object> key, ParentView view) {
+        this.stored.exactKeyLookup();
+        if (view == null) {
+            return this.stored.exactOwner(foreignKey.parentIndexId(), key) != null;
+        }
+        if (view.finalKeys().contains(key)) {
+            return true;
+        }
+        var owner = this.stored.exactOwner(foreignKey.parentIndexId(), key);
+        return owner != null && !view.changes().containsKey(owner.slot());
+    }
+
+    static void foreignKeyViolation(Constraint foreignKey, Target statementTarget, String operation, List<Object> key) {
+        throw Reason.FOREIGN_KEY_VIOLATED.of(foreignKey.name(), statementTarget.table().name(), operation, keyText(key));
     }
 
     static String keyText(List<Object> key) {

@@ -15,6 +15,9 @@ public class UnitOfWork {
     Consumer<UnitOfWork> writerRole = _ -> {};
     Deque<Runnable> undoActions = new ArrayDeque<>();
     List<Runnable> endActions = new ArrayList<>();
+    List<Runnable> preparationActions = new ArrayList<>();
+    boolean confirming;
+    boolean prepared;
     List<Savepoint> savepoints = new ArrayList<>();
     List<String> lockedTables = new ArrayList<>();
     volatile boolean writer;
@@ -44,8 +47,14 @@ public class UnitOfWork {
         return this.writer;
     }
 
+    /// The coordinator releases the role after the failed statement has been undone.
+    public void releaseWriterRole() {
+        this.writer = false;
+    }
+
     public void onUndo(Runnable action) {
         reserveWriterRole();
+        this.prepared = false;
         this.undoActions.push(action);
     }
 
@@ -54,11 +63,40 @@ public class UnitOfWork {
         this.endActions.add(action);
     }
 
+    /// Prepares a potentially failing commit outside the publication boundary.
+    public void onPrepare(Runnable action) {
+        this.prepared = false;
+        this.preparationActions.add(action);
+        onEnd(() -> this.preparationActions.remove(action));
+    }
+
+    public void prepare() {
+        this.prepared = false;
+        this.preparationActions.forEach(Runnable::run);
+        this.prepared = true;
+    }
+
+    public boolean confirming() {
+        return this.confirming;
+    }
+
+    public int endPosition() {
+        return this.endActions.size();
+    }
+
+    /// Cleans up the end actions registered by a failed statement before another writer starts.
+    public void endActionsFrom(int position) {
+        var actions = List.copyOf(this.endActions.subList(position, this.endActions.size())).reversed();
+        this.endActions.subList(position, this.endActions.size()).clear();
+        actions.forEach(Runnable::run);
+    }
+
     public int position() {
         return this.undoActions.size();
     }
 
     public void undoTo(int position) {
+        this.prepared = false;
         while (this.undoActions.size() > position) {
             this.undoActions.pop().run();
         }
@@ -70,8 +108,15 @@ public class UnitOfWork {
     }
 
     public void finish() {
+        if (!this.prepared) prepare();
+        this.confirming = true;
         this.undoActions.clear();
-        end();
+        try {
+            end();
+        } finally {
+            this.confirming = false;
+            this.prepared = false;
+        }
     }
 
     void end() {

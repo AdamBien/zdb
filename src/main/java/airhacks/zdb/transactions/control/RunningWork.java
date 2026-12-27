@@ -26,6 +26,7 @@ public class RunningWork {
     long started;
     Journal journal = _ -> {};
     Object confirmation = new Object();
+    Object publication = new Object();
     volatile boolean stopped;
 
     public RunningWork() {
@@ -65,9 +66,23 @@ public class RunningWork {
     /// Confirms the unit of work: `recovery` keeps its changes first, and a failure there leaves the unit of work open.
     @Requirement({ R3_2, R3_4, R3_5 })
     public void confirm(UnitOfWork unit) {
-        synchronized (this.confirmation) {
-            this.journal.keep(unit);
+        if (!unit.holdsWriterRole()) {
             unit.finish();
+            return;
+        }
+        synchronized (this.confirmation) {
+            unit.prepare();
+            this.journal.keep(unit);
+            synchronized (this.publication) {
+                unit.finish();
+            }
+        }
+    }
+
+    /// Captures the schema and row snapshots together without waiting for a journal write.
+    public <T> T betweenPublications(Supplier<T> reading) {
+        synchronized (this.publication) {
+            return reading.get();
         }
     }
 
@@ -75,6 +90,15 @@ public class RunningWork {
     public <T> T betweenConfirmations(Supplier<T> reading) {
         synchronized (this.confirmation) {
             return reading.get();
+        }
+    }
+
+    void releaseAfterFailure(UnitOfWork unit, int endPosition) {
+        synchronized (this.confirmation) {
+            synchronized (this.publication) {
+                unit.endActionsFrom(endPosition);
+            }
+            releaseWriterRole(unit);
         }
     }
 
@@ -127,7 +151,12 @@ public class RunningWork {
     @Requirement(R6_3)
     synchronized void ended(UnitOfWork unit) {
         this.open.remove(unit);
+        releaseWriterRole(unit);
+    }
+
+    synchronized void releaseWriterRole(UnitOfWork unit) {
         if (this.writer == unit) {
+            unit.releaseWriterRole();
             this.writer = null;
             notifyAll();
         }
