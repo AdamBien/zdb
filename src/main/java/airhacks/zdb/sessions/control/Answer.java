@@ -27,6 +27,11 @@ public record Answer(Holds holds, List<String> columnNames, List<Kind> columnKin
         return new Answer(Holds.NOTHING, List.of(), List.of(), List.of(), 0, List.of());
     }
 
+    /// The rows of a question, or the rows that a change added, changed or removed.
+    long affectedRows() {
+        return hasRows() ? this.rows.size() : this.rowCount;
+    }
+
     public boolean hasRows() {
         return this.holds == Holds.ROWS;
     }

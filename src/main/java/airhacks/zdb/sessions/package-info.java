@@ -76,8 +76,15 @@
 /// - R8.7 — If a request arrives after the stop of its database, then the BC shall reject it with Derby's ended-connection error.
 /// - R8.8 — While the application neither closes a session nor stops its database, the BC shall keep the session open.
 ///
+/// ### R9: Report statements
+/// - R9.1 — When the BC has run a statement or opened a named cursor, the BC shall emit an event that names the database and the kind of the statement.
+/// - R9.2 — When the BC has run a statement, the BC shall give its event the number of rows that the answer holds or that the statement added, changed or removed.
+/// - R9.3 — If the BC rejects a statement, then the BC shall give its event the outcome `rejected` and the SQL state of the error.
+/// - R9.4 — If the first word of a statement starts no statement of the SQL subset, then the BC shall give its event the kind `OTHER`. _(why: the first word of a wrong statement can be anything, data included)_
+/// - R9.5 — The BC shall leave the text of the statement, its values and the text of its error out of the event. _(why: a recording is handed around, and an application writes its data into its statements)_
+///
 /// ## Entities
-/// - Session
+/// - Session, StatementEvent
 ///
 /// ## Decisions
 /// - D1 — The session is a second way in beside the direct requests to `schema`, `rows`, `query` and `transactions`. _(rejected: the session as the only way to send a statement)_
@@ -90,6 +97,7 @@
 /// - D8 — A close undoes the open unit of work, a second close succeeds, a later request gets Derby's error for an ended connection. _(rejected: confirmation of the open work at close; rejection of a close while work is unconfirmed, as Derby does)_
 /// - D9 — A session has one current schema for every kind of statement. _(rejected: only definitions follow `SET SCHEMA`)_
 /// - D10 — A session never ends by itself. _(why: as a Derby connection; rejected: an end after a period without a request)_
+/// - D11 — An event names the kind of a statement and never its text; its stack trace leads to the code that sent it. _(rejected: the statement text; the statement text without its values)_
 ///
 /// ## Out of scope
 /// - Start, copy and stop of a database; they stay with `recovery`.

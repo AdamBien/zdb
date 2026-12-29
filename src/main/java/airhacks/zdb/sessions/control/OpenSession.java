@@ -5,6 +5,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
+import java.util.function.ToLongFunction;
 import airhacks.zdb.query.control.OpenCursors;
 import airhacks.zdb.query.control.StatedQuestions;
 import airhacks.zdb.recovery.control.RunningDatabase;
@@ -13,6 +14,7 @@ import airhacks.zdb.schema.control.Rejection.Reason;
 import airhacks.zdb.schema.control.StatedDefinitions;
 import airhacks.zdb.sessions.Requirement;
 import airhacks.zdb.sessions.entity.Session;
+import airhacks.zdb.sessions.entity.StatementEvent;
 import airhacks.zdb.transactions.control.StatedWork;
 import airhacks.zdb.transactions.entity.UnitOfWork;
 
@@ -61,12 +63,12 @@ public class OpenSession {
 
     @Requirement({ R3_1, R3_9, R3_10, R6_5, R6_6, R6_7 })
     public synchronized Answer run(String statement, Object... values) {
-        return request(() -> answer(statement, values));
+        return recorded(statement, () -> answer(statement, values), Answer::affectedRows);
     }
 
     @Requirement({ R7_1, R7_5 })
     public synchronized void openCursor(String name, String question, Object... values) {
-        request(() -> this.questions.openCursor(name, question, values));
+        recorded(question, () -> done(() -> this.questions.openCursor(name, question, values)), _ -> 0);
     }
 
     /// The next row of the cursor; empty when the cursor has no more rows.
@@ -89,6 +91,27 @@ public class OpenSession {
         this.work.end();
         this.definitions.forgetTemporaryTables();
         this.session.close();
+    }
+
+    /// The event ends before its fields are filled, so its duration is the duration of the statement.
+    @Requirement({ R9_1, R9_2, R9_3, R9_4, R9_5 })
+    <T> T recorded(String statement, Supplier<T> request, ToLongFunction<T> rows) {
+        var event = new StatementEvent();
+        event.begin();
+        try {
+            var answer = request(request);
+            event.succeeded(rows.applyAsLong(answer));
+            return answer;
+        } catch (Rejection rejection) {
+            event.rejected(rejection.sqlState());
+            throw rejection;
+        } finally {
+            event.end();
+            if (event.shouldCommit()) {
+                event.describe(this.running.database().toString(), statement);
+                event.commit();
+            }
+        }
     }
 
     void request(Runnable request) {

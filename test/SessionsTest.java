@@ -6,6 +6,12 @@ import airhacks.zdb.sessions.boundary.Sessions;
 import airhacks.zdb.sessions.control.Answer;
 import airhacks.zdb.sessions.control.OpenSession;
 import airhacks.zdb.sessions.control.Rejection;
+import airhacks.zdb.sessions.entity.StatementEvent;
+import jdk.jfr.Event;
+import jdk.jfr.Name;
+import jdk.jfr.Recording;
+import jdk.jfr.consumer.RecordedEvent;
+import jdk.jfr.consumer.RecordingFile;
 
 static final String T = "CREATE TABLE T (ID INT NOT NULL PRIMARY KEY, NAME VARCHAR(10))";
 static final String T_ROWS = "INSERT INTO T VALUES (1, 'a'), (2, 'b')";
@@ -120,11 +126,40 @@ static String ended(Future<String> answer) {
     }
 }
 
+/// The events of one kind that the work leaves behind for one database, in the order of their start.
+static List<RecordedEvent> recorded(Class<? extends Event> type, String database, Runnable work) {
+    try (var recording = new Recording()) {
+        recording.enable(type).withoutThreshold();
+        recording.start();
+        work.run();
+        recording.stop();
+        var file = Files.createTempFile("zdb-events-", ".jfr");
+        recording.dump(file);
+        var events = RecordingFile.readAllEvents(file);
+        Files.delete(file);
+        return events.stream()
+                .filter(event -> event.getEventType().getName().equals(type.getAnnotation(Name.class).value()))
+                .filter(event -> database.equals(event.getString("database")))
+                .sorted(Comparator.comparing(RecordedEvent::getStartTime))
+                .toList();
+    } catch (IOException failure) {
+        throw new UncheckedIOException(failure);
+    }
+}
+
+/// The named fields of each event, in one line per event.
+static List<String> fields(List<RecordedEvent> events, String... names) {
+    return events.stream()
+            .map(event -> Stream.of(names).map(name -> String.valueOf(event.<Object>getValue(name))).collect(Collectors.joining(" ")))
+            .map(String::strip)
+            .toList();
+}
+
 record Case(Rn req, Consumer<World> scenario) {
 }
 
 static List<Case> cases() {
-    return Stream.of(open(), confirmation(), statements(), otherCapabilities(), currentSchema(), rejected(), cursors(), close())
+    return Stream.of(open(), confirmation(), statements(), otherCapabilities(), currentSchema(), rejected(), cursors(), close(), events())
             .flatMap(List::stream).toList();
 }
 
@@ -585,6 +620,56 @@ static List<Case> close() {
             w.check("A still holds its unit of work", "[[3]]", w.a(COUNT));
             w.check("A confirms", NOTHING, w.a("COMMIT"));
             w.check("B sees it", "[[3]]", w.b(COUNT));
+        }));
+}
+
+static List<RecordedEvent> statementEvents(World w, Runnable work) {
+    return recorded(StatementEvent.class, w.database().database().toString(), work);
+}
+
+static List<Case> events() {
+    return List.of(
+        new Case(R9_1, w -> {
+            var statements = List.of(T, "INSERT INTO T VALUES (1, 'a')", "UPDATE T SET NAME = 'b'", ALL, "(SELECT ID FROM T)",
+                    "values 1", "SET SCHEMA APP", "DELETE FROM T", "TRUNCATE TABLE T", "DROP TABLE T", "COMMIT", "ROLLBACK");
+            var events = statementEvents(w, () -> statements.forEach(w::a));
+            w.check("kinds", List.of("CREATE", "INSERT", "UPDATE", "SELECT", "SELECT", "VALUES", "SET", "DELETE", "TRUNCATE", "DROP",
+                    "COMMIT", "ROLLBACK"), fields(events, "kind"));
+            w.filled();
+            var cursor = statementEvents(w, () -> Sessions.openCursor(w.session("A"), "C", "SELECT ID FROM T FOR UPDATE"));
+            w.check("named cursor", List.of("SELECT 0 success"), fields(cursor, "kind", "rows", "outcome"));
+        }),
+        new Case(R9_2, w -> {
+            var events = statementEvents(w, () -> List.of(T, T_ROWS, ALL, "SELECT ID FROM T WHERE ID = 9", "DELETE FROM T WHERE ID = 1", "COMMIT")
+                    .forEach(w::a));
+            w.check("rows", List.of("0 success", "2 success", "2 success", "0 success", "1 success", "0 success"),
+                    fields(events, "rows", "outcome"));
+        }),
+        new Case(R9_3, w -> {
+            w.filled();
+            var events = statementEvents(w, () -> List.of("INSERT INTO T VALUES (1, 'z')", "SELECT A FROM NONE", "", ALL).forEach(w::a));
+            w.check("outcomes", List.of("INSERT 0 rejected 23505", "SELECT 0 rejected 42X05", "OTHER 0 rejected 42X01", "SELECT 2 success"),
+                    fields(events, "kind", "rows", "outcome", "sqlState"));
+            Sessions.closeSession(w.session("A"));
+            var closed = statementEvents(w, () -> w.check("missing statement", NO_CONNECTION, w.a(null)));
+            w.check("closed session", List.of("OTHER rejected 08003"), fields(closed, "kind", "outcome", "sqlState"));
+        }),
+        new Case(R9_4, w -> {
+            var events = statementEvents(w, () -> List.of("hunter2 is the password", "'hunter2'", "SELECTED").forEach(w::a));
+            w.check("kinds", List.of("OTHER", "OTHER", "OTHER"), fields(events, "kind"));
+        }),
+        new Case(R9_5, w -> {
+            w.check("table", NOTHING, w.a(T));
+            var events = statementEvents(w, () -> {
+                w.a("INSERT INTO T VALUES (1, 'hunter2')");
+                w.a("INSERT INTO T VALUES (?, ?)", 2L, "hunter2");
+                w.a("SELECT ID FROM T WHERE NAME = 'hunter2'");
+                w.a("SELECT HUNTER2 FROM T");
+                w.a("hunter2");
+            });
+            w.check("events", 5, events.size());
+            w.check("events that hold the secret", List.of(),
+                    events.stream().map(String::valueOf).filter(event -> event.toLowerCase().contains("hunter2")).toList());
         }));
 }
 

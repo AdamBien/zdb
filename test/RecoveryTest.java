@@ -5,12 +5,19 @@ import airhacks.zdb.recovery.Requirement.Rn;
 import airhacks.zdb.recovery.boundary.Databases;
 import airhacks.zdb.recovery.control.RunningDatabase;
 import airhacks.zdb.recovery.control.Started;
+import airhacks.zdb.recovery.entity.ConfirmationEvent;
+import airhacks.zdb.recovery.entity.StartEvent;
 import airhacks.zdb.rows.boundary.RowStatements;
 import airhacks.zdb.schema.boundary.SchemaStatements;
 import airhacks.zdb.schema.control.Rejection;
 import airhacks.zdb.transactions.boundary.TransactionStatements;
 import airhacks.zdb.transactions.control.Session;
 import airhacks.zdb.transactions.entity.UnitOfWork;
+import jdk.jfr.Event;
+import jdk.jfr.Name;
+import jdk.jfr.Recording;
+import jdk.jfr.consumer.RecordedEvent;
+import jdk.jfr.consumer.RecordingFile;
 
 static final String OK = "OK";
 static final String OFF = "AUTOCOMMIT OFF";
@@ -236,6 +243,35 @@ static void repairStorage(World w, byte[] intact) {
         throw new UncheckedIOException(failure);
     }
     write(w.log(), intact);
+}
+
+/// The events of one kind that the work leaves behind for one database, in the order of their start.
+static List<RecordedEvent> recorded(Class<? extends Event> type, String database, Runnable work) {
+    try (var recording = new Recording()) {
+        recording.enable(type).withoutThreshold();
+        recording.start();
+        work.run();
+        recording.stop();
+        var file = Files.createTempFile("zdb-events-", ".jfr");
+        recording.dump(file);
+        var events = RecordingFile.readAllEvents(file);
+        Files.delete(file);
+        return events.stream()
+                .filter(event -> event.getEventType().getName().equals(type.getAnnotation(Name.class).value()))
+                .filter(event -> database.equals(event.getString("database")))
+                .sorted(Comparator.comparing(RecordedEvent::getStartTime))
+                .toList();
+    } catch (IOException failure) {
+        throw new UncheckedIOException(failure);
+    }
+}
+
+/// The named fields of each event, in one line per event.
+static List<String> fields(List<RecordedEvent> events, String... names) {
+    return events.stream()
+            .map(event -> Stream.of(names).map(name -> String.valueOf(event.<Object>getValue(name))).collect(Collectors.joining(" ")))
+            .map(String::strip)
+            .toList();
 }
 
 record Case(Rn req, Consumer<World> scenario) {
@@ -570,7 +606,53 @@ static List<Case> cases() {
             write(foreign.resolve("notes.txt"), "notes".getBytes());
             w.check("start in a folder of something else", "XBM0A", w.startOutcome(foreign));
             w.check("folder of something else", "notes.txt:" + Arrays.hashCode("notes".getBytes()), w.fingerprint(foreign));
+        }),
+        new Case(R8_1, w -> {
+            var client = Client.of(w.filled());
+            var before = w.logSize();
+            var events = recorded(ConfirmationEvent.class, w.place().toString(), () -> client.run(THIRD));
+            w.check("bytes", List.of((w.logSize() - before) + " success"), fields(events, "bytes", "outcome"));
+        }),
+        new Case(R8_2, w -> {
+            var client = Client.of(w.filled());
+            List.of(OFF, THIRD).forEach(sql -> w.check(sql, OK, client.run(sql)));
+            breakStorage(w);
+            var events = recorded(ConfirmationEvent.class, w.place().toString(), () -> w.check("confirmation", "XSLA4", client.run("COMMIT")));
+            w.check("outcome", List.of("0 failed"), fields(events, "bytes", "outcome"));
+        }),
+        new Case(R8_3, w -> {
+            w.check("new", List.of("new 0 0 success"), startEvents(w, w::filled));
+            w.stop(w.start().running());
+            var stopped = w.logSize();
+            w.check("after a stop: state, start, table, rows and stop", List.of("stopped in order 5 %d success".formatted(stopped)),
+                    startEvents(w, () -> w.stop(w.start().running())));
+            w.crashed(THIRD);
+            var crashed = w.logSize();
+            w.check("after a crash: state, start and row", List.of("recovered after a crash 3 %d success".formatted(crashed)),
+                    startEvents(w, w::start));
+        }),
+        new Case(R8_4, w -> {
+            w.stop(w.filled());
+            var damaged = bytes(w.log());
+            damaged[20] ^= 1;
+            write(w.log(), damaged);
+            var events = recorded(StartEvent.class, w.place().toString(), () -> w.startOutcome(w.place()));
+            w.check("damaged data", List.of("rejected ZDB01"), fields(events, "note", "outcome", "sqlState"));
+        }),
+        new Case(R8_5, w -> {
+            var memory = "events-without-storage";
+            Runnable withoutStorage = () -> List.of(T, T_ROWS).forEach(Client.of(w.databases().startDatabase(memory).running())::run);
+            w.check("confirmation without storage", List.of(), recorded(ConfirmationEvent.class, memory, withoutStorage));
+            w.check("start without storage", List.of(), recorded(StartEvent.class, memory + "-2",
+                    () -> w.databases().startDatabase(memory + "-2")));
+            var client = Client.of(w.filled());
+            w.check("question", List.of(), recorded(ConfirmationEvent.class, w.place().toString(), () -> client.run(ALL)));
+            w.check("second start", List.of(), startEvents(w, w::start));
         }));
+}
+
+static List<String> startEvents(World w, Runnable work) {
+    return fields(recorded(StartEvent.class, w.place().toString(), work), "note", "entries", "bytes", "outcome");
 }
 
 static String copied(World w, RunningDatabase running, Path place) {

@@ -100,7 +100,17 @@ public @interface Requirement {
         /// If Derby has no error for the cause of a rejection, then the BC shall reject the request with an error that names the cause.
         R7_8("R7.8", "If Derby has no error for the cause of a rejection, then the BC shall reject the request with an error that names the cause."),
         /// If the BC rejects a request, then the BC shall change nothing on host storage.
-        R7_9("R7.9", "If the BC rejects a request, then the BC shall change nothing on host storage.");
+        R7_9("R7.9", "If the BC rejects a request, then the BC shall change nothing on host storage."),
+        /// When the BC has written the changes of a unit of work to host storage, the BC shall emit an event that names the database and the number of bytes written.
+        R8_1("R8.1", "When the BC has written the changes of a unit of work to host storage, the BC shall emit an event that names the database and the number of bytes written."),
+        /// If host storage fails during a confirmation, then the BC shall give its event the outcome `failed`.
+        R8_2("R8.2", "If host storage fails during a confirmation, then the BC shall give its event the outcome `failed`."),
+        /// When the BC has started a database with storage, the BC shall emit an event that names the database, the note of the start, and the number of entries and bytes read.
+        R8_3("R8.3", "When the BC has started a database with storage, the BC shall emit an event that names the database, the note of the start, and the number of entries and bytes read."),
+        /// If the BC rejects the start of a database with storage, then the BC shall give its event the outcome `rejected` and the SQL state of the error.
+        R8_4("R8.4", "If the BC rejects the start of a database with storage, then the BC shall give its event the outcome `rejected` and the SQL state of the error."),
+        /// The BC shall emit no event for a database without storage, for a unit of work without changes, or for a database that already runs.
+        R8_5("R8.5", "The BC shall emit no event for a database without storage, for a unit of work without changes, or for a database that already runs.");
 
         private final String id;
         private final String statement;

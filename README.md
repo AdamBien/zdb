@@ -1,6 +1,6 @@
 # zdb
 
-Embedded relational database for Java: one 355 kB jar, no dependencies, in memory or on disk.
+Embedded relational database for Java: one 363 kB jar, no dependencies, in memory or on disk.
 
 zdb runs in the application's process, without a server. The application reaches it through JDBC or zdb's own sessions and works on its data in a subset of Derby's SQL, in transactions whose committed changes survive a crash.
 
@@ -77,6 +77,26 @@ databases.stopDatabase(database);
 `Databases` is in `airhacks.zdb.recovery.boundary`, `Sessions` in `airhacks.zdb.sessions.boundary`. A database started with a name instead of a path (`startDatabase("scratch")`) is in-memory. A JDBC URL also reaches a running database that was started this way.
 
 [`zdbDemo`](zdbDemo) is a runnable script with more statements.
+
+## Observability
+
+zdb emits JDK Flight Recorder events under the category `zdb`. It starts no recording itself: any recording of the application's process holds them.
+
+```
+java -XX:StartFlightRecording=filename=app.jfr,settings=profile -cp zdb.jar App.java
+jfr print --events 'airhacks.zdb.*' app.jfr
+```
+
+| Event | When | Fields |
+|---|---|---|
+| `airhacks.zdb.sessions.Statement` | a session or a JDBC connection ran a statement or opened a named cursor | `database`, `kind`, `rows`, `outcome`, `sqlState` |
+| `airhacks.zdb.recovery.Confirmation` | a commit wrote its changes to disk | `database`, `bytes`, `outcome` |
+| `airhacks.zdb.recovery.Start` | a database on disk started | `database`, `note`, `entries`, `bytes`, `outcome`, `sqlState` |
+
+- `outcome` is `success`, `rejected` with Derby's SQL state, or `failed`.
+- An event holds no SQL text, no values and no error text, because a recording is handed around. `kind` is the first word of the statement, such as `SELECT`, and the stack trace leads to the code that sent it. `database` is the path or the name of the database.
+- The JDK records the wait of one writer for another as `jdk.JavaMonitorWait` on `RunningWork`, by default from 20 ms on.
+- A custom runtime image needs the module `jdk.jfr` beside `java.sql`.
 
 ## SQL subset
 
@@ -186,8 +206,8 @@ zb
 
 | | |
 |---|---|
-| Size of `zbo/zdb.jar` | 355 kB (354,901 bytes) |
-| Sources | 96 files, about 12,000 lines |
+| Size of `zbo/zdb.jar` | 363 kB (363,492 bytes) |
+| Sources | 100 files, about 12,500 lines |
 | Compile and package | under 1 second |
 | Full build with the 17 test classes | about 6.5 seconds |
 

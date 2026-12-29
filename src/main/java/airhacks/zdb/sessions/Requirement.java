@@ -112,7 +112,17 @@ public @interface Requirement {
         /// If a request arrives after the stop of its database, then the BC shall reject it with Derby's ended-connection error.
         R8_7("R8.7", "If a request arrives after the stop of its database, then the BC shall reject it with Derby's ended-connection error."),
         /// While the application neither closes a session nor stops its database, the BC shall keep the session open.
-        R8_8("R8.8", "While the application neither closes a session nor stops its database, the BC shall keep the session open.");
+        R8_8("R8.8", "While the application neither closes a session nor stops its database, the BC shall keep the session open."),
+        /// When the BC has run a statement or opened a named cursor, the BC shall emit an event that names the database and the kind of the statement.
+        R9_1("R9.1", "When the BC has run a statement or opened a named cursor, the BC shall emit an event that names the database and the kind of the statement."),
+        /// When the BC has run a statement, the BC shall give its event the number of rows that the answer holds or that the statement added, changed or removed.
+        R9_2("R9.2", "When the BC has run a statement, the BC shall give its event the number of rows that the answer holds or that the statement added, changed or removed."),
+        /// If the BC rejects a statement, then the BC shall give its event the outcome `rejected` and the SQL state of the error.
+        R9_3("R9.3", "If the BC rejects a statement, then the BC shall give its event the outcome `rejected` and the SQL state of the error."),
+        /// If the first word of a statement starts no statement of the SQL subset, then the BC shall give its event the kind `OTHER`.
+        R9_4("R9.4", "If the first word of a statement starts no statement of the SQL subset, then the BC shall give its event the kind `OTHER`."),
+        /// The BC shall leave the text of the statement, its values and the text of its error out of the event.
+        R9_5("R9.5", "The BC shall leave the text of the statement, its values and the text of its error out of the event.");
 
         private final String id;
         private final String statement;

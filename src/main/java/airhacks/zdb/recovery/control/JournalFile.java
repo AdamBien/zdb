@@ -40,6 +40,10 @@ public class JournalFile {
     /// The entries of a file and the length up to which the file is intact.
     record Content(List<Entry> entries, long intactLength, long length) {
 
+        static Content none() {
+            return new Content(List.of(), 0, 0);
+        }
+
         boolean endsCutShort() {
             return this.intactLength < this.length;
         }
@@ -107,11 +111,12 @@ public class JournalFile {
         return Reason.DAMAGED_DATA.of(this.file, cause);
     }
 
-    /// Adds one entry and returns only after host storage holds it.
-    void append(Entry entry) throws IOException {
+    /// Adds one entry and returns the bytes written, only after host storage holds them.
+    long append(Entry entry) throws IOException {
         try (var channel = FileChannel.open(this.file, StandardOpenOption.WRITE, StandardOpenOption.APPEND)) {
-            channel.write(ByteBuffer.wrap(framed(entry)));
+            var written = channel.write(ByteBuffer.wrap(framed(entry)));
             channel.force(true);
+            return written;
         }
     }
 
