@@ -7,6 +7,7 @@ import airhacks.zdb.sessions.control.Answer;
 import airhacks.zdb.sessions.control.OpenSession;
 import airhacks.zdb.sessions.control.Rejection;
 import airhacks.zdb.sessions.entity.StatementEvent;
+import airhacks.zdb.sessions.entity.StatementTextEvent;
 import jdk.jfr.Event;
 import jdk.jfr.Name;
 import jdk.jfr.Recording;
@@ -128,8 +129,12 @@ static String ended(Future<String> answer) {
 
 /// The events of one kind that the work leaves behind for one database, in the order of their start.
 static List<RecordedEvent> recorded(Class<? extends Event> type, String database, Runnable work) {
+    return recorded(type, database, work, recording -> recording.enable(type).withoutThreshold());
+}
+
+static List<RecordedEvent> recorded(Class<? extends Event> type, String database, Runnable work, Consumer<Recording> settings) {
     try (var recording = new Recording()) {
-        recording.enable(type).withoutThreshold();
+        settings.accept(recording);
         recording.start();
         work.run();
         recording.stop();
@@ -159,7 +164,7 @@ record Case(Rn req, Consumer<World> scenario) {
 }
 
 static List<Case> cases() {
-    return Stream.of(open(), confirmation(), statements(), otherCapabilities(), currentSchema(), rejected(), cursors(), close(), events())
+    return Stream.of(open(), confirmation(), statements(), otherCapabilities(), currentSchema(), rejected(), cursors(), close(), events(), textEvents())
             .flatMap(List::stream).toList();
 }
 
@@ -670,6 +675,56 @@ static List<Case> events() {
             w.check("events", 5, events.size());
             w.check("events that hold the secret", List.of(),
                     events.stream().map(String::valueOf).filter(event -> event.toLowerCase().contains("hunter2")).toList());
+        }));
+}
+
+static List<RecordedEvent> textEvents(World w, Runnable work) {
+    return recorded(StatementTextEvent.class, w.database().database().toString(), work);
+}
+
+static List<Case> textEvents() {
+    return List.of(
+        new Case(R10_1, w -> {
+            w.filled();
+            var lines = "SELECT ID\n  FROM T -- 'ä'\n WHERE NAME = 'b'";
+            var longText = "SELECT ID FROM T WHERE NAME = '%s'".formatted("x".repeat(200_000));
+            var question = "SELECT ID FROM T FOR UPDATE";
+            var events = textEvents(w, () -> {
+                w.a(lines);
+                w.a(longText);
+                Sessions.openCursor(w.session("A"), "C", question);
+            });
+            w.check("texts", List.of(lines, longText, question), fields(events, "sql"));
+            var alone = recorded(StatementTextEvent.class, w.database().database().toString(), () -> w.a(ALL), recording -> {
+                recording.disable(StatementEvent.class);
+                recording.enable(StatementTextEvent.class).withoutThreshold();
+            });
+            w.check("text without the statement event", List.of("SELECT " + ALL), fields(alone, "kind", "sql"));
+        }),
+        new Case(R10_2, w -> {
+            var database = w.database().database().toString();
+            w.check("text events", List.of(), recorded(StatementTextEvent.class, database, () -> w.a(T), _ -> {}));
+            w.check("statement events", 1, recorded(StatementEvent.class, database, () -> w.a(T_ROWS), _ -> {}).size());
+        }),
+        new Case(R10_3, w -> {
+            var name = w.database().database().toString();
+            var events = textEvents(w, () -> List.of(T, "SELECT A FROM T", "hello").forEach(w::a));
+            w.check("fields", List.of(name + " CREATE success", name + " SELECT rejected 42X04", name + " OTHER rejected 42X01"),
+                    fields(events, "database", "kind", "outcome", "sqlState"));
+        }),
+        new Case(R10_4, w -> {
+            w.check("table", NOTHING, w.a(T));
+            var events = textEvents(w, () -> w.a("INSERT INTO T VALUES (?, ?)", 7L, "hunter2"));
+            w.check("text", List.of("INSERT INTO T VALUES (?, ?)"), fields(events, "sql"));
+            w.check("event with the value", false, events.toString().contains("hunter2"));
+        }),
+        new Case(R10_5, w -> {
+            w.filled();
+            var database = w.database().database().toString();
+            w.check("shorter than an hour", List.of(), recorded(StatementTextEvent.class, database, () -> w.a(ALL),
+                    recording -> recording.enable(StatementTextEvent.class).withThreshold(Duration.ofHours(1))));
+            w.check("longer than a nanosecond", 1, recorded(StatementTextEvent.class, database, () -> w.a(ALL),
+                    recording -> recording.enable(StatementTextEvent.class).withThreshold(Duration.ofNanos(1))).size());
         }));
 }
 

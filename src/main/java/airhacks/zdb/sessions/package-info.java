@@ -81,10 +81,17 @@
 /// - R9.2 — When the BC has run a statement, the BC shall give its event the number of rows that the answer holds or that the statement added, changed or removed.
 /// - R9.3 — If the BC rejects a statement, then the BC shall give its event the outcome `rejected` and the SQL state of the error.
 /// - R9.4 — If the first word of a statement starts no statement of the SQL subset, then the BC shall give its event the kind `OTHER`. _(why: the first word of a wrong statement can be anything, data included)_
-/// - R9.5 — The BC shall leave the text of the statement, its values and the text of its error out of the event. _(why: a recording is handed around, and an application writes its data into its statements)_
+/// - R9.5 — The BC shall leave the text of the statement, its values and the text of its error out of the event that R9.1 states. _(why: a recording is handed around, and an application writes its data into its statements)_
+///
+/// ### R10: Report statement texts on request
+/// - R10.1 — Where a recording asks for statement texts, when the BC has run a statement or opened a named cursor, the BC shall emit a text event that holds the statement as the application sent it.
+/// - R10.2 — Where no recording asks for statement texts, the BC shall emit no text event. _(why: an application writes its data into its statements)_
+/// - R10.3 — The BC shall give a text event the database, the kind, the outcome and the SQL state of its statement. _(why: a text event is read without the event that R9.1 states)_
+/// - R10.4 — The BC shall leave the values for `?` marks out of a text event.
+/// - R10.5 — Where a recording states a shortest duration, the BC shall emit a text event only for a statement that ran at least that long. _(why: this finds the slow statements)_
 ///
 /// ## Entities
-/// - Session, StatementEvent
+/// - Session, StatementEvent, StatementTextEvent
 ///
 /// ## Decisions
 /// - D1 — The session is a second way in beside the direct requests to `schema`, `rows`, `query` and `transactions`. _(rejected: the session as the only way to send a statement)_
@@ -97,7 +104,9 @@
 /// - D8 — A close undoes the open unit of work, a second close succeeds, a later request gets Derby's error for an ended connection. _(rejected: confirmation of the open work at close; rejection of a close while work is unconfirmed, as Derby does)_
 /// - D9 — A session has one current schema for every kind of statement. _(rejected: only definitions follow `SET SCHEMA`)_
 /// - D10 — A session never ends by itself. _(why: as a Derby connection; rejected: an end after a period without a request)_
-/// - D11 — An event names the kind of a statement and never its text; its stack trace leads to the code that sent it. _(rejected: the statement text; the statement text without its values)_
+/// - D11 — An event names the kind of a statement and never its text; its stack trace leads to the code that sent it. _(rejected: the statement text; the statement text without its values)_ — superseded by D12
+/// - D12 — A second event holds the text of the statement; it is off until a recording asks for it. _(why: a slow or wrong statement is found by its text, and whoever records decides whether data may enter the recording; rejected: the text in the event that R9.1 states; a setting of zdb)_
+/// - D13 — A text event keeps the values written into the statement. _(why: they often explain the statement, and a mask that misses one gives false safety; rejected: masked values)_
 ///
 /// ## Out of scope
 /// - Start, copy and stop of a database; they stay with `recovery`.

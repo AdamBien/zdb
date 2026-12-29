@@ -121,8 +121,18 @@ public @interface Requirement {
         R9_3("R9.3", "If the BC rejects a statement, then the BC shall give its event the outcome `rejected` and the SQL state of the error."),
         /// If the first word of a statement starts no statement of the SQL subset, then the BC shall give its event the kind `OTHER`.
         R9_4("R9.4", "If the first word of a statement starts no statement of the SQL subset, then the BC shall give its event the kind `OTHER`."),
-        /// The BC shall leave the text of the statement, its values and the text of its error out of the event.
-        R9_5("R9.5", "The BC shall leave the text of the statement, its values and the text of its error out of the event.");
+        /// The BC shall leave the text of the statement, its values and the text of its error out of the event that R9.1 states.
+        R9_5("R9.5", "The BC shall leave the text of the statement, its values and the text of its error out of the event that R9.1 states."),
+        /// Where a recording asks for statement texts, when the BC has run a statement or opened a named cursor, the BC shall emit a text event that holds the statement as the application sent it.
+        R10_1("R10.1", "Where a recording asks for statement texts, when the BC has run a statement or opened a named cursor, the BC shall emit a text event that holds the statement as the application sent it."),
+        /// Where no recording asks for statement texts, the BC shall emit no text event.
+        R10_2("R10.2", "Where no recording asks for statement texts, the BC shall emit no text event."),
+        /// The BC shall give a text event the database, the kind, the outcome and the SQL state of its statement.
+        R10_3("R10.3", "The BC shall give a text event the database, the kind, the outcome and the SQL state of its statement."),
+        /// The BC shall leave the values for `?` marks out of a text event.
+        R10_4("R10.4", "The BC shall leave the values for `?` marks out of a text event."),
+        /// Where a recording states a shortest duration, the BC shall emit a text event only for a statement that ran at least that long.
+        R10_5("R10.5", "Where a recording states a shortest duration, the BC shall emit a text event only for a statement that ran at least that long.");
 
         private final String id;
         private final String statement;

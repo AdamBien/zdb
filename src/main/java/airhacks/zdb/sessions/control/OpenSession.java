@@ -15,6 +15,7 @@ import airhacks.zdb.schema.control.StatedDefinitions;
 import airhacks.zdb.sessions.Requirement;
 import airhacks.zdb.sessions.entity.Session;
 import airhacks.zdb.sessions.entity.StatementEvent;
+import airhacks.zdb.sessions.entity.StatementTextEvent;
 import airhacks.zdb.transactions.control.StatedWork;
 import airhacks.zdb.transactions.entity.UnitOfWork;
 
@@ -93,11 +94,13 @@ public class OpenSession {
         this.session.close();
     }
 
-    /// The event ends before its fields are filled, so its duration is the duration of the statement.
-    @Requirement({ R9_1, R9_2, R9_3, R9_4, R9_5 })
+    /// The events end before their fields are filled, so their duration is the duration of the statement.
+    @Requirement({ R9_1, R9_2, R9_3, R9_4, R9_5, R10_1, R10_2, R10_3, R10_4, R10_5 })
     <T> T recorded(String statement, Supplier<T> request, ToLongFunction<T> rows) {
         var event = new StatementEvent();
+        var text = new StatementTextEvent();
         event.begin();
+        text.begin();
         try {
             var answer = request(request);
             event.succeeded(rows.applyAsLong(answer));
@@ -107,9 +110,12 @@ public class OpenSession {
             throw rejection;
         } finally {
             event.end();
-            if (event.shouldCommit()) {
+            text.end();
+            if (event.shouldCommit() || text.shouldCommit()) {
                 event.describe(this.running.database().toString(), statement);
+                text.describe(event, statement);
                 event.commit();
+                text.commit();
             }
         }
     }
