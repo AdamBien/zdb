@@ -34,12 +34,14 @@ enum Log {
 }
 
 /// What one sample saw of zdb: the method that did the work or called the JDK for it, and every method on the way there.
+/// The path is a set, so a recursive method counts once per sample.
 record Sighting(String method, Set<String> path, long weight) {
 
     static final String ZDB = "airhacks.zdb.";
     static final String GENERATED = "$$";
     static final Pattern LAMBDA = Pattern.compile("lambda\\$(\\w+)\\$\\d+");
 
+    /// Empty when the sample saw nothing of zdb, or, with `ofBenchmark`, when it was taken outside the measured work.
     static Optional<Sighting> of(RecordedEvent event, long weight, boolean ofBenchmark) {
         var trace = event.getStackTrace();
         if (trace == null || ofBenchmark && trace.getFrames().stream().noneMatch(Sighting::runsBenchmark)) {
@@ -50,23 +52,27 @@ record Sighting(String method, Set<String> path, long weight) {
     }
 
     /// The benchmark also fills its table; only what it measures counts.
+    /// The names are those of zdbBench: after a rename there, no sample is found.
     static boolean runsBenchmark(RecordedFrame frame) {
         var method = frame.getMethod();
         return method.getType().getName().equals(BENCHMARK + "$Benchmark") && method.getName().equals("rate");
     }
 
+    /// The classes that the JVM generates for lambdas only pass the call on.
     static boolean isZdb(RecordedMethod method) {
         var type = method.getType().getName();
         return type.startsWith(ZDB) && !type.contains(GENERATED);
     }
 
+    /// The body of a lambda counts for the method that contains it.
     static String named(RecordedMethod method) {
         var type = method.getType().getName();
         return type.substring(type.lastIndexOf('.') + 1) + "." + LAMBDA.matcher(method.getName()).replaceAll("$1");
     }
 }
 
-/// The share of each method in everything seen, in percent.
+/// The share of each method in everything seen, in percent. What ran outside zdb is not part of the whole.
+/// The own shares add up to 100, the shares with calls overlap.
 record Shares(int samples, Map<String, Double> own, Map<String, Double> withCalls) {
 
     static Shares of(List<Sighting> sightings) {
@@ -90,15 +96,19 @@ record Shares(int samples, Map<String, Double> own, Map<String, Double> withCall
     }
 }
 
+/// Where a workload spends its time and its allocations. JFR takes the time samples only from threads that run Java code,
+/// so waiting and native calls, such as writing to disk, are missing.
 record Profile(Shares time, Shares allocation) {
 
     static final String TABLE = "%-44s %9s %11s %11s";
     static final int SHOWN = 15;
+    /// Below this, a share of a few percent rests on a handful of samples.
     static final int FEW_SAMPLES = 200;
     static final double SMALLEST_SHARE = 1;
     /// A method with nearly the whole time below it and none of its own only passes the call on.
     static final double PASSES_ON = 95;
 
+    /// Each time sample counts the same; an allocation sample counts with the bytes it stands for.
     static Profile of(Path recording, boolean ofBenchmark) throws IOException {
         var time = new ArrayList<Sighting>();
         var allocation = new ArrayList<Sighting>();
@@ -170,6 +180,7 @@ record Arguments(String subject, Map<String, String> options) {
 }
 
 /// Runs the workload in a process of its own, so the recording holds nothing of this script.
+/// The stack depth is above the default of 64, because a cut stack loses the frame of the benchmark, and the sample with it.
 static void runWorkload(Arguments arguments) throws IOException, InterruptedException {
     var recording = arguments.recording();
     var classpath = arguments.options().getOrDefault(CLASSPATH, "zbo/zdb.jar");
@@ -202,6 +213,8 @@ String usage() {
             """.formatted(name);
 }
 
+/// Shows which methods of zdb cost the most time and memory, for a workload it records first or for a recording that exists.
+/// In a recorded workload only the measured work counts, in an existing recording everything zdb did.
 void profile(Arguments arguments) throws IOException, InterruptedException {
     if (!arguments.isRecording()) {
         runWorkload(arguments);

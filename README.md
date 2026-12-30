@@ -253,6 +253,35 @@ zb
 
 Measured on Linux with Java 25 and 9 cores, as the wall-clock time of `zb`.
 
+## Profiling
+
+[`zdbProfile`](zdbProfile) shows which methods of zdb cost the most time and memory. It records a workload of [`zdbBench`](zdbBench) with JDK Flight Recorder and needs a built `zbo/zdb.jar`:
+
+```
+./zdbProfile "insert, each confirmed" --seconds 5
+```
+
+The first rows of its table:
+
+```
+zdb method                                    own time  with calls  allocation
+Row.key                                            47%         47%         54%
+Changes.requireDistinct                            22%         69%         20%
+Changes.references                                  9%          9%          6%
+```
+
+- `own time` is the time in the method itself and in the JDK methods it called, `with calls` adds the zdb methods below it, and `allocation` is its own share of the allocated bytes.
+- The shares refer to the samples that saw zdb, so they rank the methods of one recording and do not tell whether zdb became faster.
+- Waiting and native calls, such as writing to disk, are not sampled.
+
+It also reads the recording of an application, such as the `app.jfr` from [Observability](#observability):
+
+```
+./zdbProfile app.jfr
+```
+
+`./zdbBench -help` lists the workloads, `./zdbProfile -help` the options. Recordings are kept in `target/profiles`.
+
 ---
 
 zdb was created live during the [airhacks.live](https://airhacks.live) workshop [LLM-Assisted Legacy System Migration to Modern Java](https://workshops.adam-bien.com/llm-assisted-legacy-system-migration-to-modern-java.htm) on Thursday, December 17th, 2026.
