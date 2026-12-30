@@ -11,6 +11,7 @@ static final String BENCHMARK = "zdbBench";
 static final String OPEN = "open";
 static final String BEFORE = "before";
 static final String AFTER = "after";
+/// With one measurement for each side, a rate can seem better or worse by chance.
 static final int PAIRS = 2;
 
 /// Copied from zcl, https://github.com/AdamBien/zcl — zero-dependency colour logger by Adam Bien, trimmed to the levels this script uses.
@@ -42,6 +43,7 @@ enum Log {
 
 record Finished(int exitCode, String output) {
 
+    /// Ends the round here when the command failed, and shows its output as the reason.
     String orStop(String what) {
         if (this.exitCode != 0) {
             throw new IllegalStateException(what + ":\n" + this.output);
@@ -51,6 +53,7 @@ record Finished(int exitCode, String output) {
 }
 
 /// One entry of the log. A person writes the expectation and the decision, `start` and `check` write the rest.
+/// Both are `open` until then. The log is the only state between `start` and `check` that a person edits, so its labels are fixed.
 record Round(int number, String title, String workload, String expectation, String decision) {
 
     static final Pattern HEADING = Pattern.compile("(?m)^## (\\d+) (.+)$");
@@ -143,6 +146,7 @@ static String environment() {
             Runtime.getRuntime().availableProcessors());
 }
 
+/// The input is closed, so no command waits for an answer, and the colors are removed, because the output goes into the log.
 static Finished run(Map<String, String> environment, List<String> command) throws IOException, InterruptedException {
     try {
         var builder = new ProcessBuilder(command).redirectErrorStream(true);
@@ -216,7 +220,8 @@ static void measure(Round round, String side, int number) throws IOException, In
     Files.writeString(round.file("%s%d.tsv".formatted(side, number)), metrics);
 }
 
-/// The table of the profile without what surrounds it.
+/// The table of the profile without what surrounds it. This depends on the output of `zdbProfile`: its first line is the version,
+/// and only the lines about the recording contain " samples".
 static String profile(Round round, String side, Path classes) throws IOException, InterruptedException {
     Log.INFO.out("profile " + round.workload());
     var output = run("./zdbProfile", round.workload(), "--cp", classes.toString(), "--recording", round.file(side + ".jfr").toString())
@@ -225,6 +230,7 @@ static String profile(Round round, String side, Path classes) throws IOException
 }
 
 /// The sources as a tree of git, written through an index of its own: neither the index of the user nor the history changes.
+/// Nothing refers to the tree, so the garbage collection of git removes it after some weeks, and the round cannot go on.
 static String snapshot(Round round) throws IOException, InterruptedException {
     var index = Files.createTempFile("zdb-round-", ".index");
     Files.delete(index);
@@ -237,11 +243,14 @@ static String snapshot(Round round) throws IOException, InterruptedException {
     }
 }
 
+/// The change as a patch, new files included. Empty when there is nothing to measure.
 static String changeSince(String tree, Round round) throws IOException, InterruptedException {
     return run("git", "diff", "--no-color", "--no-ext-diff", "--binary", tree, snapshot(round))
             .orStop("the state at the start of the round is gone, start a new one");
 }
 
+/// Opens a round for one change of zdb: tests and profiles zdb as it is, and keeps what `check` needs to compare with it.
+/// The log gets its entry last, so a start that fails leaves no round behind.
 void start(String title, String workload) throws IOException, InterruptedException {
     var last = Round.last();
     if (last.isPresent() && !last.get().isDecided()) {
@@ -262,6 +271,7 @@ void start(String title, String workload) throws IOException, InterruptedExcepti
             .formatted(round.number(), LOG_FILE, name));
 }
 
+/// Asked before the tests run, so a typing error does not cost their time.
 static void requireWorkload(String workload, Path classes) throws IOException, InterruptedException {
     var usage = run("java", "--source", "25", "-cp", classes.toString(), BENCHMARK, "-help").orStop(BENCHMARK + " does not run");
     if (usage.lines().noneMatch(line -> line.replace("Names:", "").strip().equals(workload))) {
@@ -269,7 +279,9 @@ static void requireWorkload(String workload, Path classes) throws IOException, I
     }
 }
 
-/// The exit code of `zdbCompare`: 0 when nothing got worse.
+/// Tests the change, measures it in turn with the zdb of the start, and writes the result into the log.
+/// The expectation has to be there before, so the result cannot shape it.
+/// The answer is the exit code of `zdbCompare`: 0 when nothing got worse.
 int check() throws IOException, InterruptedException {
     var round = Round.last().orElseThrow(() -> new IllegalStateException("no round in %s, start one".formatted(LOG_FILE)));
     if (round.isDecided()) {

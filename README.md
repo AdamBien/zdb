@@ -282,6 +282,25 @@ It also reads the recording of an application, such as the `app.jfr` from [Obser
 
 `./zdbBench -help` lists the workloads, `./zdbProfile -help` the options. Recordings are kept in `target/profiles`.
 
+## Performance changes
+
+[`zdbRound`](zdbRound) checks whether one change of zdb made it faster or smaller without making anything else worse. Such a round starts before the change, with a title and a workload of `zdbBench`:
+
+```
+./zdbRound start "Row key" "insert, each confirmed"
+```
+
+1. `start` tests and profiles zdb as it is, and adds an entry to `rounds.md`.
+2. Replace `open` behind `Expectation:` in that entry, then change the code.
+3. `./zdbRound check` tests the change, measures it in turn with the zdb of the start, and adds the comparison and a new profile to the entry.
+4. Replace `open` behind `Decision:` with kept or discarded, and why.
+
+- `check` needs the expectation, and the next `start` needs the decision. A failing test ends either before anything is measured.
+- Leave the machine alone during `check`: other load distorts the measurements.
+- [`zdbCompare`](zdbCompare) decides what counts as worse. `check` exits with 0 when nothing got worse, 1 when something did, and 2 when the round cannot go on.
+- Another `check` of the same change adds measurements, a different change starts over.
+- `zdbRound` neither commits nor reverts the change. It keeps it as `change.patch`, with the measurements and recordings, in `target/rounds`; a round cannot go on when that folder is deleted.
+
 ---
 
 zdb was created live during the [airhacks.live](https://airhacks.live) workshop [LLM-Assisted Legacy System Migration to Modern Java](https://workshops.adam-bien.com/llm-assisted-legacy-system-migration-to-modern-java.htm) on Thursday, December 17th, 2026.
