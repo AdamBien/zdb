@@ -2,13 +2,22 @@
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.SQLException;
+import airhacks.zdb.recovery.boundary.Databases;
+import airhacks.zdb.recovery.control.RunningDatabase;
 
 String name = MethodHandles.lookup().lookupClass().getName();
-String version = "2026-12-17.2";
+String version = "2026-12-30.1";
 
 static final int ROWS = 2_000;
 static final int CONFIRMED_ROWS = 200;
 static final int SCANS = 200;
+static final int CURSORS = 50;
+static final int DROPPED_TABLES = 50;
+static final int DROPPED_TABLE_ROWS = 200;
+static final int WARM_UPS = 2;
+static final int RUNS = 7;
+static final int HEAP_RUNS = 3;
+static final String TSV = "--tsv";
 
 /// Copied from zcl, https://github.com/AdamBien/zcl — zero-dependency colour logger by Adam Bien, trimmed to the levels this script uses.
 enum Log {
@@ -53,31 +62,103 @@ enum Log {
     }
 }
 
-/// One measured piece of work: what it does, how many operations it runs, and the work itself.
-record Benchmark(String label, int operations, Work work) {
+/// One measured piece of work: what it does, how many operations it runs, whether they form one unit of work, and the work itself.
+record Benchmark(String label, int operations, boolean oneUnit, Work work) {
 
     interface Work {
         void on(Connection connection) throws SQLException;
     }
 
-    /// Operations per second of one run on the given connection.
+    /// Leaves a unit of work open, so its heap can be measured before the confirmation.
+    void run(Connection connection) throws SQLException {
+        connection.setAutoCommit(!this.oneUnit);
+        this.work.on(connection);
+    }
+
+    void confirm(Connection connection) throws SQLException {
+        if (this.oneUnit) {
+            connection.commit();
+        }
+        connection.setAutoCommit(true);
+    }
+
+    /// Operations per second of one run on the given connection, the confirmation included.
     double rate(Connection connection) throws SQLException {
         var start = System.nanoTime();
-        this.work.on(connection);
+        run(connection);
+        confirm(connection);
         return this.operations / ((System.nanoTime() - start) / 1e9);
     }
 }
 
+/// In the order of a run: each benchmark works on the rows that the ones before it left.
 static final List<Benchmark> BENCHMARKS = List.of(
-        new Benchmark("insert, each confirmed", CONFIRMED_ROWS, connection -> insert(connection, 0, CONFIRMED_ROWS, true)),
-        new Benchmark("insert, one unit of work", ROWS, connection -> insert(connection, CONFIRMED_ROWS, ROWS, false)),
-        new Benchmark("select by key", ROWS, connection -> selectByKey(connection)),
-        new Benchmark("count and sum of all rows", SCANS, connection -> scan(connection)),
-        new Benchmark("update by key, one unit of work", ROWS, connection -> update(connection)),
-        new Benchmark("delete all rows", ROWS + CONFIRMED_ROWS, connection -> deleteAll(connection)));
+        new Benchmark("insert, each confirmed", CONFIRMED_ROWS, false, connection -> insert(connection, 0, CONFIRMED_ROWS)),
+        new Benchmark("insert, one unit of work", ROWS, true, connection -> insert(connection, CONFIRMED_ROWS, ROWS)),
+        new Benchmark("select by key", ROWS, false, connection -> selectByKey(connection)),
+        new Benchmark("count and sum of all rows", SCANS, false, connection -> scan(connection)),
+        new Benchmark("update by key, one unit of work", ROWS, true, connection -> update(connection)),
+        new Benchmark("cursors, one unit of work", CURSORS, true, connection -> cursors(connection)),
+        new Benchmark("delete all rows", ROWS + CONFIRMED_ROWS, false, connection -> deleteAll(connection)),
+        new Benchmark("create, fill and drop a table", DROPPED_TABLES, false, connection -> dropTables(connection)));
 
-static void insert(Connection connection, int first, int count, boolean confirmEach) throws SQLException {
-    connection.setAutoCommit(confirmEach);
+/// The middle of several runs of one metric, with the quartiles around it.
+record Measured(double median, double lower, double upper) {
+
+    static Measured of(List<Double> runs) {
+        var sorted = runs.stream().sorted().toList();
+        return new Measured(quantile(sorted, 0.5), quantile(sorted, 0.25), quantile(sorted, 0.75));
+    }
+
+    static double quantile(List<Double> sorted, double share) {
+        var position = share * (sorted.size() - 1);
+        var below = (int) position;
+        var above = Math.min(below + 1, sorted.size() - 1);
+        return sorted.get(below) + (position - below) * (sorted.get(above) - sorted.get(below));
+    }
+
+    /// The distance between the quartiles in percent of the median.
+    double spread() {
+        return 100 * (this.upper - this.lower) / this.median;
+    }
+}
+
+/// Everything measured for one benchmark. The heap is what a fresh database with an empty table did not hold.
+record Result(Benchmark benchmark, Measured memory, Measured persistent, long stored, Measured heapOpen, Measured heapConfirmed) {
+
+    static final String TABLE = "%-32s %11s %7s %11s %7s %9s %11s %11s";
+    static final String HEADER = TABLE.formatted("median operations per second", "in-memory", "spread", "persistent", "spread", "stored",
+            "heap, open", "confirmed");
+    static final String TSV_HEADER = "benchmark\tmetric\tunit\tbetter\tmedian\tlower quartile\tupper quartile";
+
+    String line() {
+        return TABLE.formatted(this.benchmark.label(), rate(this.memory), spread(this.memory), rate(this.persistent),
+                spread(this.persistent), readable(this.stored), this.benchmark.oneUnit() ? readable(this.heapOpen.median()) : "",
+                readable(this.heapConfirmed.median()));
+    }
+
+    static String rate(Measured measured) {
+        return "%,.0f".formatted(measured.median());
+    }
+
+    static String spread(Measured measured) {
+        return "%.0f%%".formatted(measured.spread());
+    }
+
+    Stream<String> tsv() {
+        var size = new Measured(this.stored, this.stored, this.stored);
+        var always = Stream.of(tsv("in-memory rate", "ops/s", "higher", this.memory), tsv("persistent rate", "ops/s", "higher", this.persistent),
+                tsv("stored", "bytes", "lower", size), tsv("heap confirmed", "bytes", "lower", this.heapConfirmed));
+        return this.benchmark.oneUnit() ? Stream.concat(always, Stream.of(tsv("heap open", "bytes", "lower", this.heapOpen))) : always;
+    }
+
+    String tsv(String metric, String unit, String better, Measured measured) {
+        return String.format(Locale.ROOT, "%s\t%s\t%s\t%s\t%.0f\t%.0f\t%.0f", this.benchmark.label(), metric, unit, better,
+                measured.median(), measured.lower(), measured.upper());
+    }
+}
+
+static void insert(Connection connection, int first, int count) throws SQLException {
     try (var insert = connection.prepareStatement("INSERT INTO BENCH VALUES (?, ?, ?)")) {
         for (var id = first; id < first + count; id++) {
             insert.setInt(1, id);
@@ -86,7 +167,6 @@ static void insert(Connection connection, int first, int count, boolean confirmE
             insert.executeUpdate();
         }
     }
-    confirm(connection);
 }
 
 static void selectByKey(Connection connection) throws SQLException {
@@ -111,28 +191,44 @@ static void scan(Connection connection) throws SQLException {
 }
 
 static void update(Connection connection) throws SQLException {
-    connection.setAutoCommit(false);
     try (var update = connection.prepareStatement("UPDATE BENCH SET AMOUNT = AMOUNT + 1 WHERE ID = ?")) {
         for (var id = 0; id < ROWS; id++) {
             update.setInt(1, id);
             update.executeUpdate();
         }
     }
-    confirm(connection);
+}
+
+/// Each cursor is closed before the next one opens, so what they still hold is held for nothing.
+static void cursors(Connection connection) throws SQLException {
+    for (var run = 0; run < CURSORS; run++) {
+        try (var statement = connection.createStatement()) {
+            statement.setCursorName("BENCH_CURSOR");
+            try (var rows = statement.executeQuery("SELECT ID, NOTE FROM BENCH FOR UPDATE")) {
+                requireRow(rows.next(), run);
+            }
+        }
+    }
+}
+
+/// Leaves no table behind, so any heap it adds is held for nothing.
+static void dropTables(Connection connection) throws SQLException {
+    try (var statement = connection.createStatement()) {
+        for (var table = 0; table < DROPPED_TABLES; table++) {
+            var first = table * DROPPED_TABLE_ROWS;
+            var rows = IntStream.range(first, first + DROPPED_TABLE_ROWS).mapToObj("(%1$d, 'note %1$d')"::formatted)
+                    .collect(Collectors.joining(", "));
+            statement.executeUpdate("CREATE TABLE DROPPED (ID INT, NOTE VARCHAR(200))");
+            statement.executeUpdate("INSERT INTO DROPPED VALUES " + rows);
+            statement.executeUpdate("DROP TABLE DROPPED");
+        }
+    }
 }
 
 static void deleteAll(Connection connection) throws SQLException {
     try (var statement = connection.createStatement()) {
         statement.executeUpdate("DELETE FROM BENCH");
     }
-    confirm(connection);
-}
-
-static void confirm(Connection connection) throws SQLException {
-    if (!connection.getAutoCommit()) {
-        connection.commit();
-    }
-    connection.setAutoCommit(true);
 }
 
 static void requireRow(boolean found, int key) {
@@ -150,52 +246,129 @@ static long storedBytes(Path place) {
     }
 }
 
-static String readable(long bytes) {
-    return bytes < 1024 * 1024 ? "%,d KB".formatted(bytes / 1024) : "%,.1f MB".formatted(bytes / (1024.0 * 1024));
+static String readable(double bytes) {
+    return Math.abs(bytes) < 1024 * 1024 ? "%,.0f KB".formatted(bytes / 1024) : "%,.1f MB".formatted(bytes / (1024 * 1024));
 }
 
-/// Runs every benchmark once on a fresh database at the place; the storage size after each, in benchmark order.
-static List<Long> sizes(Path place, List<Double> rates) throws SQLException {
-    var sizes = new ArrayList<Long>();
-    try (var connection = DriverManager.getConnection("jdbc:zdb:" + place + ";create=true")) {
+interface Measurement {
+    double of(Benchmark benchmark, Connection connection) throws SQLException;
+}
+
+/// Measures every benchmark once on a new database with an empty table, in benchmark order, and stops the database.
+static List<Double> measured(RunningDatabase database, String address, Databases databases, Measurement measurement) throws SQLException {
+    System.gc();
+    var results = new ArrayList<Double>();
+    try (var connection = DriverManager.getConnection(address)) {
         try (var statement = connection.createStatement()) {
             statement.executeUpdate("CREATE TABLE BENCH (ID INT NOT NULL PRIMARY KEY, NOTE VARCHAR(200), AMOUNT INT)");
         }
         for (var benchmark : BENCHMARKS) {
-            rates.add(benchmark.rate(connection));
-            sizes.add(storedBytes(place));
+            results.add(measurement.of(benchmark, connection));
+        }
+    } finally {
+        databases.stopDatabase(database);
+    }
+    return results;
+}
+
+static List<Double> inMemory(Measurement measurement) throws SQLException {
+    var databases = new Databases();
+    return measured(databases.startDatabase("bench").running(), "jdbc:zdb:memory:bench", databases, measurement);
+}
+
+/// The rates on a new persistent database; `stored` receives its size after each benchmark.
+static List<Double> persistent(List<Long> stored) throws SQLException, IOException {
+    var folder = Files.createTempDirectory("zdb-bench-");
+    var place = folder.resolve("data");
+    var databases = new Databases();
+    try {
+        return measured(databases.startDatabase(place).running(), "jdbc:zdb:" + place, databases, (benchmark, connection) -> {
+            var rate = benchmark.rate(connection);
+            stored.add(storedBytes(place));
+            return rate;
+        });
+    } finally {
+        remove(folder);
+    }
+}
+
+static void remove(Path folder) throws IOException {
+    try (var files = Files.walk(folder)) {
+        for (var file : files.sorted(Comparator.reverseOrder()).toList()) {
+            Files.delete(file);
         }
     }
-    return sizes;
 }
 
-/// Runs every benchmark once on a fresh database at the address; the rates in benchmark order.
-static List<Double> rates(String address) throws SQLException {
-    var rates = new ArrayList<Double>();
-    try (var connection = DriverManager.getConnection(address + ";create=true")) {
-        try (var statement = connection.createStatement()) {
-            statement.executeUpdate("CREATE TABLE BENCH (ID INT NOT NULL PRIMARY KEY, NOTE VARCHAR(200), AMOUNT INT)");
-        }
-        for (var benchmark : BENCHMARKS) {
-            rates.add(benchmark.rate(connection));
-        }
+static double usedHeap() {
+    System.gc();
+    var runtime = Runtime.getRuntime();
+    return runtime.totalMemory() - runtime.freeMemory();
+}
+
+/// The heap in use after each benchmark: `open` receives it before the confirmation, the answer holds it after.
+/// Both are relative to the database with its empty table.
+static List<Double> heap(List<Double> open) throws SQLException {
+    var empty = new AtomicReference<Double>();
+    return inMemory((benchmark, connection) -> {
+        empty.compareAndSet(null, usedHeap());
+        benchmark.run(connection);
+        open.add(usedHeap() - empty.get());
+        benchmark.confirm(connection);
+        return usedHeap() - empty.get();
+    });
+}
+
+/// Turns the runs, each in benchmark order, into the measurement of one benchmark.
+static Measured across(List<List<Double>> runs, int benchmark) {
+    return Measured.of(runs.stream().map(run -> run.get(benchmark)).toList());
+}
+
+/// The runs in memory and on storage take turns, so a slow phase of the machine meets both.
+static List<Result> results() throws SQLException, IOException {
+    var memory = new ArrayList<List<Double>>();
+    var persistent = new ArrayList<List<Double>>();
+    var stored = new ArrayList<Long>();
+    for (var run = 0; run < WARM_UPS + RUNS; run++) {
+        stored.clear();
+        memory.add(inMemory(Benchmark::rate));
+        persistent.add(persistent(stored));
     }
-    return rates;
+    memory.subList(0, WARM_UPS).clear();
+    persistent.subList(0, WARM_UPS).clear();
+    var heapOpen = new ArrayList<List<Double>>();
+    var heapConfirmed = new ArrayList<List<Double>>();
+    heap(new ArrayList<>()); // the baseline of the first run still holds what the runs before left behind
+    for (var run = 0; run < HEAP_RUNS; run++) {
+        var open = new ArrayList<Double>();
+        heapConfirmed.add(heap(open));
+        heapOpen.add(open);
+    }
+    return IntStream.range(0, BENCHMARKS.size())
+            .mapToObj(index -> new Result(BENCHMARKS.get(index), across(memory, index), across(persistent, index), stored.get(index),
+                    across(heapOpen, index), across(heapConfirmed, index)))
+            .toList();
 }
 
-static String line(Benchmark benchmark, double memory, double persistent, long stored) {
-    return "%-32s %,12.0f %,12.0f %12s".formatted(benchmark.label(), memory, persistent, readable(stored));
-}
-
-void main() throws Exception {
+/// Without an argument it prints a table, with `--tsv` one tab-separated line per metric to keep and compare.
+/// To measure another version: `java --source 25 -cp <jar> zdbBench --tsv`
+void main(String... args) throws Exception {
+    if (args.length > 0 && !List.of(args).equals(List.of(TSV))) {
+        Log.warning("usage: %s [%s]".formatted(name, TSV));
+        System.exit(1);
+    }
+    if (args.length > 0) {
+        var results = results();
+        IO.println(Result.TSV_HEADER);
+        results.stream().flatMap(Result::tsv).forEach(IO::println);
+        return;
+    }
     IO.println(name + " " + version);
-    rates("jdbc:zdb:memory:warmup");
-    var memory = rates("jdbc:zdb:memory:bench");
-    var persistent = new ArrayList<Double>();
-    var stored = sizes(Files.createTempDirectory("zdb-bench-").resolve("data"), persistent);
-    Log.system("%-32s %12s %12s %12s".formatted("operations per second", "in-memory", "persistent", "stored"));
-    IntStream.range(0, BENCHMARKS.size())
-            .mapToObj(index -> line(BENCHMARKS.get(index), memory.get(index), persistent.get(index), stored.get(index)))
-            .forEach(Log::info);
-    Log.warning("%,d rows, one run each after a warm-up; stored = size of the persistent storage after the step".formatted(ROWS + CONFIRMED_ROWS));
+    var results = results();
+    Log.system(Result.HEADER);
+    results.stream().map(Result::line).forEach(Log::info);
+    Log.warning("%d runs after %d warm-ups; spread = distance between the quartiles; stored = size of the persistent storage after the step"
+            .formatted(RUNS, WARM_UPS));
+    Log.warning("heap = in use after GC beyond an empty database, in memory, %d runs; open = before the commit of the unit of work"
+            .formatted(HEAP_RUNS));
 }
