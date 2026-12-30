@@ -1,0 +1,238 @@
+#!/usr/bin/env -S java --source 25
+import module jdk.jfr;
+
+String name = MethodHandles.lookup().lookupClass().getName();
+String version = "2026-12-30.1";
+
+static final String CLASSPATH = "--cp";
+static final String SECONDS = "--seconds";
+static final String RECORDING = "--recording";
+static final Set<String> OPTIONS = Set.of(CLASSPATH, SECONDS, RECORDING);
+static final String BENCHMARK = "zdbBench";
+static final String JFR = ".jfr";
+
+/// Copied from zcl, https://github.com/AdamBien/zcl — zero-dependency colour logger by Adam Bien, trimmed to the levels this script uses.
+enum Log {
+
+    ERROR("\033[38;2;220;50;47m", System.err),
+    INFO("\033[38;2;133;153;0m", System.out),
+    SYSTEM("\033[38;2;38;139;210m", System.out),
+    WARNING("\033[38;2;181;137;0m", System.out);
+
+    static final String RESET = "\u001B[0m";
+    String color;
+    PrintStream out;
+
+    Log(String color, PrintStream out) {
+        this.color = color;
+        this.out = out;
+    }
+
+    void out(String message) {
+        this.out.println(this.color + message + RESET);
+    }
+}
+
+/// What one sample saw of zdb: the method that did the work or called the JDK for it, and every method on the way there.
+record Sighting(String method, Set<String> path, long weight) {
+
+    static final String ZDB = "airhacks.zdb.";
+    static final String GENERATED = "$$";
+    static final Pattern LAMBDA = Pattern.compile("lambda\\$(\\w+)\\$\\d+");
+
+    static Optional<Sighting> of(RecordedEvent event, long weight, boolean ofBenchmark) {
+        var trace = event.getStackTrace();
+        if (trace == null || ofBenchmark && trace.getFrames().stream().noneMatch(Sighting::runsBenchmark)) {
+            return Optional.empty();
+        }
+        var methods = trace.getFrames().stream().map(RecordedFrame::getMethod).filter(Sighting::isZdb).map(Sighting::named).toList();
+        return methods.isEmpty() ? Optional.empty() : Optional.of(new Sighting(methods.getFirst(), Set.copyOf(methods), weight));
+    }
+
+    /// The benchmark also fills its table; only what it measures counts.
+    static boolean runsBenchmark(RecordedFrame frame) {
+        var method = frame.getMethod();
+        return method.getType().getName().equals(BENCHMARK + "$Benchmark") && method.getName().equals("rate");
+    }
+
+    static boolean isZdb(RecordedMethod method) {
+        var type = method.getType().getName();
+        return type.startsWith(ZDB) && !type.contains(GENERATED);
+    }
+
+    static String named(RecordedMethod method) {
+        var type = method.getType().getName();
+        return type.substring(type.lastIndexOf('.') + 1) + "." + LAMBDA.matcher(method.getName()).replaceAll("$1");
+    }
+}
+
+/// The share of each method in everything seen, in percent.
+record Shares(int samples, Map<String, Double> own, Map<String, Double> withCalls) {
+
+    static Shares of(List<Sighting> sightings) {
+        var total = sightings.stream().mapToLong(Sighting::weight).sum();
+        var own = new HashMap<String, Double>();
+        var withCalls = new HashMap<String, Double>();
+        for (var sighting : sightings) {
+            var share = 100.0 * sighting.weight() / total;
+            own.merge(sighting.method(), share, Double::sum);
+            sighting.path().forEach(method -> withCalls.merge(method, share, Double::sum));
+        }
+        return new Shares(sightings.size(), own, withCalls);
+    }
+
+    double own(String method) {
+        return this.own.getOrDefault(method, 0.0);
+    }
+
+    double withCalls(String method) {
+        return this.withCalls.getOrDefault(method, 0.0);
+    }
+}
+
+record Profile(Shares time, Shares allocation) {
+
+    static final String TABLE = "%-44s %9s %11s %11s";
+    static final int SHOWN = 15;
+    static final int FEW_SAMPLES = 200;
+    static final double SMALLEST_SHARE = 1;
+    /// A method with nearly the whole time below it and none of its own only passes the call on.
+    static final double PASSES_ON = 95;
+
+    static Profile of(Path recording, boolean ofBenchmark) throws IOException {
+        var time = new ArrayList<Sighting>();
+        var allocation = new ArrayList<Sighting>();
+        try (var file = new RecordingFile(recording)) {
+            while (file.hasMoreEvents()) {
+                var event = file.readEvent();
+                switch (event.getEventType().getName()) {
+                    case "jdk.ExecutionSample" -> Sighting.of(event, 1, ofBenchmark).ifPresent(time::add);
+                    case "jdk.ObjectAllocationSample" ->
+                        Sighting.of(event, event.getLong("weight"), ofBenchmark).ifPresent(allocation::add);
+                    default -> {
+                    }
+                }
+            }
+        }
+        return new Profile(Shares.of(time), Shares.of(allocation));
+    }
+
+    boolean matters(String method) {
+        var works = this.time.own(method) >= SMALLEST_SHARE || this.allocation.own(method) >= SMALLEST_SHARE;
+        return works || this.time.withCalls(method) >= SMALLEST_SHARE && this.time.withCalls(method) < PASSES_ON;
+    }
+
+    List<String> lines() {
+        var methods = Stream.concat(this.time.withCalls().keySet().stream(), this.allocation.own().keySet().stream()).distinct()
+                .filter(this::matters)
+                .sorted(Comparator.<String>comparingDouble(this.time::own).thenComparingDouble(this.time::withCalls).reversed())
+                .limit(SHOWN)
+                .map(method -> TABLE.formatted(method, percent(this.time.own(method)), percent(this.time.withCalls(method)),
+                        percent(this.allocation.own(method))));
+        return Stream.concat(Stream.of(TABLE.formatted("zdb method", "own time", "with calls", "allocation")), methods).toList();
+    }
+
+    static String percent(double share) {
+        return "%.0f%%".formatted(share);
+    }
+}
+
+record Arguments(String subject, Map<String, String> options) {
+
+    static Arguments of(List<String> arguments) {
+        var options = new HashMap<String, String>();
+        var subjects = new ArrayList<String>();
+        for (var index = 0; index < arguments.size(); index++) {
+            var argument = arguments.get(index);
+            if (!OPTIONS.contains(argument)) {
+                subjects.add(argument);
+                continue;
+            }
+            if (++index == arguments.size()) {
+                throw new IllegalArgumentException(argument + " needs a value");
+            }
+            options.put(argument, arguments.get(index));
+        }
+        if (subjects.size() != 1 || subjects.getFirst().startsWith("-")) {
+            throw new IllegalArgumentException("one workload or one recording is needed, see -help");
+        }
+        return new Arguments(subjects.getFirst(), options);
+    }
+
+    boolean isRecording() {
+        return this.subject.endsWith(JFR);
+    }
+
+    Path recording() {
+        var slug = this.subject.toLowerCase().replaceAll("[^a-z0-9]+", "-");
+        return Path.of(this.options.getOrDefault(RECORDING, "target/profiles/" + slug + JFR));
+    }
+}
+
+/// Runs the workload in a process of its own, so the recording holds nothing of this script.
+static void runWorkload(Arguments arguments) throws IOException, InterruptedException {
+    var recording = arguments.recording();
+    var classpath = arguments.options().getOrDefault(CLASSPATH, "zbo/zdb.jar");
+    if (!Files.exists(Path.of(classpath))) {
+        throw new IllegalArgumentException("no zdb at %s, build it or name it with %s".formatted(classpath, CLASSPATH));
+    }
+    Files.createDirectories(recording.toAbsolutePath().getParent());
+    var process = new ProcessBuilder("java", "-XX:FlightRecorderOptions=stackdepth=256",
+            "-XX:StartFlightRecording=settings=profile,filename=" + recording, "--source", "25", "-cp", classpath, BENCHMARK,
+            "--only", arguments.subject(), SECONDS, arguments.options().getOrDefault(SECONDS, "10"))
+            .redirectErrorStream(true).start();
+    var output = new String(process.getInputStream().readAllBytes()).strip();
+    if (process.waitFor() != 0) {
+        throw new IllegalArgumentException("the workload did not run:\n" + output);
+    }
+    IO.println(output.lines().toList().getLast());
+}
+
+String usage() {
+    return """
+            Usage: %1$s <workload> [options]
+                   %1$s <recording.jfr>
+              --cp <path>         The zdb to run, zbo/zdb.jar by default
+              --seconds <n>       How long the workload repeats, 10 by default
+              --recording <file>  Where to keep the recording, target/profiles/<workload>.jfr by default
+              -help               Show this help
+              -version            Show version
+            Records a workload of zdbBench with JFR, or reads any recording, and shows what each method of zdb costs.
+            The time in the JDK counts for the zdb method that called it. `zdbBench -help` lists the workloads.
+            """.formatted(name);
+}
+
+void profile(Arguments arguments) throws IOException, InterruptedException {
+    if (!arguments.isRecording()) {
+        runWorkload(arguments);
+    }
+    var recording = arguments.isRecording() ? Path.of(arguments.subject()) : arguments.recording();
+    var profile = Profile.of(recording, !arguments.isRecording());
+    if (profile.time().samples() == 0) {
+        throw new IllegalArgumentException("no sample of zdb in " + recording);
+    }
+    var lines = profile.lines();
+    Log.SYSTEM.out(lines.getFirst());
+    lines.stream().skip(1).forEach(Log.INFO::out);
+    Log.WARNING.out("%d samples in %s".formatted(profile.time().samples(), recording));
+    if (profile.time().samples() < Profile.FEW_SAMPLES) {
+        Log.WARNING.out("few samples: record longer with " + SECONDS);
+    }
+}
+
+void main(String... args) throws Exception {
+    IO.println(name + " " + version);
+    if (args.length == 0 || args[0].equals("-help")) {
+        IO.println(usage());
+        return;
+    }
+    if (args[0].equals("-version")) {
+        return;
+    }
+    try {
+        profile(Arguments.of(List.of(args)));
+    } catch (IOException | IllegalArgumentException failure) {
+        Log.ERROR.out(failure.getMessage());
+        System.exit(1);
+    }
+}
