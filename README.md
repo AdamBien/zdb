@@ -93,11 +93,25 @@ jfr print --events 'airhacks.zdb.*' app.jfr
 | `airhacks.zdb.sessions.StatementText` | as `Statement`, but **off by default** | `database`, `kind`, `outcome`, `sqlState`, `sql` |
 | `airhacks.zdb.recovery.Confirmation` | a commit wrote its changes to disk | `database`, `bytes`, `outcome` |
 | `airhacks.zdb.recovery.Start` | a database on disk started | `database`, `note`, `entries`, `bytes`, `outcome`, `sqlState` |
+| `airhacks.zdb.recovery.Usage` | every 10 s for each running database, on disk or in memory | `database`, `tables`, `rows`, `openUnits`, `oldestUnitAge`, `undoSteps` |
 
 - `outcome` is `success`, `rejected` with Derby's SQL state, or `failed`.
 - Except for `StatementText`, an event holds no SQL text, no values and no error text, because a recording is handed around. `kind` is the first word of the statement, such as `SELECT`, and the stack trace leads to the code that sent it. `database` is the path or the name of the database.
 - The JDK records the wait of one writer for another as `jdk.JavaMonitorWait` on `RunningWork`, by default from 20 ms on.
 - A custom runtime image needs the module `jdk.jfr` beside `java.sql`.
+
+### Memory usage
+
+The JDK records the heap, `Usage` tells which database fills it. A recording can shorten the period:
+
+```
+java '-XX:StartFlightRecording=filename=app.jfr,settings=profile,+airhacks.zdb.recovery.Usage#period=1s' -cp zdb.jar App.java
+jfr print --events Usage,GCHeapSummary app.jfr
+```
+
+- `tables` and `rows` are committed. `rows` counts what is held in memory, whether or not the table still exists.
+- `openUnits` are transactions neither committed nor rolled back. A steady rise points to connections that are not closed.
+- `undoSteps` are the changes these transactions can still undo. Each keeps an earlier state in memory.
 
 ### SQL statements and slow queries
 

@@ -62,6 +62,11 @@ public class StoredRows {
         return this.confirmed;
     }
 
+    /// The number of confirmed rows held for any table, whether or not it still exists.
+    public long confirmedRows() {
+        return this.confirmed.values().stream().mapToLong(List::size).sum();
+    }
+
     public synchronized Map<String, Long> lastNumbers() {
         return Map.copyOf(this.lastNumbers);
     }

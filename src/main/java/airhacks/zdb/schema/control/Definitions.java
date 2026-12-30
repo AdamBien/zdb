@@ -101,6 +101,12 @@ public class Definitions {
         return Optional.ofNullable(this.schemas.get(name)).orElseThrow(() -> Reason.NO_SUCH_SCHEMA.of(name));
     }
 
+    /// The number of confirmed tables of the application, without the built-in ones.
+    public long confirmedTables() {
+        return this.confirmed.values().stream().filter(schema -> !BUILT_IN_SCHEMA.equals(schema.name()))
+                .mapToLong(schema -> schema.tables().size()).sum();
+    }
+
     Stream<Table> allTables() {
         return this.schemas.values().stream().flatMap(schema -> schema.tables().values().stream());
     }

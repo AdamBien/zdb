@@ -1,5 +1,6 @@
 package airhacks.zdb.transactions.entity;
 
+import java.time.Duration;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
@@ -12,6 +13,7 @@ import java.util.function.Consumer;
 public class UnitOfWork {
 
     long id;
+    long startedAt = System.nanoTime();
     Consumer<UnitOfWork> writerRole = _ -> {};
     Deque<Runnable> undoActions = new ArrayDeque<>();
     List<Runnable> endActions = new ArrayList<>();
@@ -30,6 +32,11 @@ public class UnitOfWork {
 
     public long id() {
         return this.id;
+    }
+
+    /// The time since the start of the unit of work.
+    public Duration age() {
+        return Duration.ofNanos(System.nanoTime() - this.startedAt);
     }
 
     public void reserveWriterRole() {

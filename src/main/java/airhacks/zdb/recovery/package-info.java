@@ -69,10 +69,15 @@
 /// - R8.2 — If host storage fails during a confirmation, then the BC shall give its event the outcome `failed`.
 /// - R8.3 — When the BC has started a database with storage, the BC shall emit an event that names the database, the note of the start, and the number of entries and bytes read.
 /// - R8.4 — If the BC rejects the start of a database with storage, then the BC shall give its event the outcome `rejected` and the SQL state of the error.
-/// - R8.5 — The BC shall emit no event for a database without storage, for a unit of work without changes, or for a database that already runs. _(why: none of them works on host storage)_
+/// - R8.5 — The BC shall emit no confirmation or start event for a database without storage, for a unit of work without changes, or for a database that already runs. _(why: none of them works on host storage)_
+///
+/// ### R9: Report what a running database holds
+/// - R9.1 — While a database runs, with or without storage, the BC shall emit in each period of a recording an event that names the database, the number of its confirmed tables and the number of confirmed rows it holds in memory.
+/// - R9.2 — While units of work are open, the BC shall name in that event their number, the age of the oldest one and the number of changes they can still undo.
+/// - R9.3 — When the application stops a database, the BC shall emit no further usage event for it.
 ///
 /// ## Entities
-/// - Database, ConfirmationEvent, StartEvent
+/// - Database, ConfirmationEvent, StartEvent, UsageEvent
 ///
 /// ## Decisions
 /// - D1 — A unit of work is reported as confirmed only after host storage holds its changes. _(rejected: confirmation first and writing within an interval; a choice of the application between the two)_
@@ -95,6 +100,7 @@
 /// - D18 — A stop of a database that is not running succeeds without effect. _(rejected: rejection)_
 /// - D19 — A failed backup copy leaves nothing usable: the BC removes what it wrote, and never starts a partial copy. _(rejected: the copy appears only when complete; the partial copy stays for the application to remove)_
 /// - D20 — The event of a confirmation carries the number of bytes written. _(why: a confirmation writes every row of each changed table, so its cost grows with the table and not with the change)_
+/// - D21 — The usage event counts tables, rows and unfinished work, and states no bytes. _(why: the platform records the heap; the counts tell which database fills it; rejected: an estimate of the bytes)_
 ///
 /// ## References
 /// - [Apache Derby manuals](https://db.apache.org/derby/manuals/) — the Reference Manual's error chapter defines the errors that R6.4, R7.1 and R7.7 defer to

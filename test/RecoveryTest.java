@@ -7,6 +7,7 @@ import airhacks.zdb.recovery.control.RunningDatabase;
 import airhacks.zdb.recovery.control.Started;
 import airhacks.zdb.recovery.entity.ConfirmationEvent;
 import airhacks.zdb.recovery.entity.StartEvent;
+import airhacks.zdb.recovery.entity.UsageEvent;
 import airhacks.zdb.rows.boundary.RowStatements;
 import airhacks.zdb.schema.boundary.SchemaStatements;
 import airhacks.zdb.schema.control.Rejection;
@@ -246,9 +247,10 @@ static void repairStorage(World w, byte[] intact) {
 }
 
 /// The events of one kind that the work leaves behind for one database, in the order of their start.
+/// A periodic event is emitted once, after the work.
 static List<RecordedEvent> recorded(Class<? extends Event> type, String database, Runnable work) {
     try (var recording = new Recording()) {
-        recording.enable(type).withoutThreshold();
+        recording.enable(type).withoutThreshold().with("period", "endChunk");
         recording.start();
         work.run();
         recording.stop();
@@ -648,7 +650,37 @@ static List<Case> cases() {
             var client = Client.of(w.filled());
             w.check("question", List.of(), recorded(ConfirmationEvent.class, w.place().toString(), () -> client.run(ALL)));
             w.check("second start", List.of(), startEvents(w, w::start));
+        }),
+        new Case(R9_1, w -> {
+            w.check("with storage", List.of("1 2"), usage(w.place().toString(), w::filled, "tables", "rows"));
+            var memory = "usage-without-storage";
+            w.check("without storage", List.of("1 2"), usage(memory,
+                    () -> List.of(T, T_ROWS).forEach(Client.of(w.databases().startDatabase(memory).running())::run), "tables", "rows"));
+        }),
+        new Case(R9_2, w -> {
+            var running = w.filled();
+            var place = w.place().toString();
+            w.check("nothing open", List.of("0 0 0"), usage(place, () -> {}, "openUnits", "oldestUnitAge", "undoSteps"));
+            var writer = Client.of(running);
+            var reader = Client.of(running);
+            var events = recorded(UsageEvent.class, place, () -> {
+                List.of(OFF, THIRD, "INSERT INTO T VALUES (4, 'd')").forEach(writer::run);
+                List.of(OFF, ALL).forEach(reader::run);
+            });
+            w.check("a writer and a reader", List.of("2 2 2"), fields(events, "rows", "openUnits", "undoSteps"));
+            w.check("age", true, events.getFirst().getDuration("oldestUnitAge").isPositive());
+            List.of(writer, reader).forEach(client -> client.run("COMMIT"));
+            w.check("confirmed", List.of("4 0 0 0"), usage(place, () -> {}, "rows", "openUnits", "oldestUnitAge", "undoSteps"));
+        }),
+        new Case(R9_3, w -> {
+            var running = w.filled();
+            w.check("running", 1, recorded(UsageEvent.class, w.place().toString(), () -> {}).size());
+            w.check("stopped", List.of(), recorded(UsageEvent.class, w.place().toString(), () -> w.stop(running)));
         }));
+}
+
+static List<String> usage(String database, Runnable work, String... names) {
+    return fields(recorded(UsageEvent.class, database, work), names);
 }
 
 static List<String> startEvents(World w, Runnable work) {

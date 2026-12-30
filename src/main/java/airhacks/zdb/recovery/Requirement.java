@@ -109,8 +109,14 @@ public @interface Requirement {
         R8_3("R8.3", "When the BC has started a database with storage, the BC shall emit an event that names the database, the note of the start, and the number of entries and bytes read."),
         /// If the BC rejects the start of a database with storage, then the BC shall give its event the outcome `rejected` and the SQL state of the error.
         R8_4("R8.4", "If the BC rejects the start of a database with storage, then the BC shall give its event the outcome `rejected` and the SQL state of the error."),
-        /// The BC shall emit no event for a database without storage, for a unit of work without changes, or for a database that already runs.
-        R8_5("R8.5", "The BC shall emit no event for a database without storage, for a unit of work without changes, or for a database that already runs.");
+        /// The BC shall emit no confirmation or start event for a database without storage, for a unit of work without changes, or for a database that already runs.
+        R8_5("R8.5", "The BC shall emit no confirmation or start event for a database without storage, for a unit of work without changes, or for a database that already runs."),
+        /// While a database runs, with or without storage, the BC shall emit in each period of a recording an event that names the database, the number of its confirmed tables and the number of confirmed rows it holds in memory.
+        R9_1("R9.1", "While a database runs, with or without storage, the BC shall emit in each period of a recording an event that names the database, the number of its confirmed tables and the number of confirmed rows it holds in memory."),
+        /// While units of work are open, the BC shall name in that event their number, the age of the oldest one and the number of changes they can still undo.
+        R9_2("R9.2", "While units of work are open, the BC shall name in that event their number, the age of the oldest one and the number of changes they can still undo."),
+        /// When the application stops a database, the BC shall emit no further usage event for it.
+        R9_3("R9.3", "When the application stops a database, the BC shall emit no further usage event for it.");
 
         private final String id;
         private final String statement;
