@@ -1,0 +1,240 @@
+#!/usr/bin/env -S java --source 25
+
+String name = MethodHandles.lookup().lookupClass().getName();
+String version = "2026-12-30.2";
+
+static final String ALL = "--all";
+static final String HEADER = "benchmark\tmetric\tunit\tbetter\tmedian\tlower quartile\tupper quartile";
+static final int WORSE = 1;
+static final int WRONG_USAGE = 2;
+
+/// Copied from zcl, https://github.com/AdamBien/zcl — zero-dependency colour logger by Adam Bien, trimmed to the levels this script uses.
+enum Log {
+
+    ERROR(Color.RED),
+    INFO(Color.GREEN),
+    SYSTEM(Color.BLUE),
+    WARNING(Color.YELLOW),
+    PLAIN(Color.NONE);
+
+    enum Color {
+        YELLOW("\033[38;2;181;137;0m"),
+        RED("\033[38;2;220;50;47m"),
+        BLUE("\033[38;2;38;139;210m"),
+        GREEN("\033[38;2;133;153;0m"),
+        NONE("");
+
+        String code;
+
+        Color(String code) {
+            this.code = code;
+        }
+    }
+
+    static final String RESET = "\u001B[0m";
+    String value;
+
+    Log(Color color) {
+        this.value = color.code + "%s" + RESET;
+    }
+
+    void out(String message) {
+        IO.println(this.value.formatted(message));
+    }
+}
+
+/// What a change means for the version under test.
+enum Verdict {
+    BETTER(Log.INFO),
+    WORSE(Log.ERROR),
+    /// Beyond the limit, but the quartiles of both runs overlap: only another measurement tells.
+    UNCLEAR(Log.WARNING),
+    NOISE(Log.PLAIN),
+    /// Measured before and not after, so nothing tells whether it got worse.
+    MISSING(Log.ERROR),
+    NEW(Log.PLAIN);
+
+    Log log;
+
+    Verdict(Log log) {
+        this.log = log;
+    }
+
+    String text() {
+        return name().toLowerCase();
+    }
+
+    boolean fails() {
+        return this == WORSE || this == MISSING;
+    }
+}
+
+/// One line of `zdbBench --tsv`.
+record Metric(String benchmark, String metric, String unit, boolean higherIsBetter, double median, double lower, double upper) {
+
+    /// In percent. Two runs of the same version differ by up to 9 percent in most rates.
+    static final double LIMIT = 10;
+    /// Fewer bytes than this mean nothing, however large their share.
+    static final double SMALLEST_BYTES = 64 * 1024;
+
+    static Metric of(String line) {
+        var fields = line.split("\t");
+        if (fields.length != HEADER.split("\t").length) {
+            throw new IllegalArgumentException("not a line of zdbBench --tsv: " + line);
+        }
+        return new Metric(fields[0], fields[1], fields[2], "higher".equals(fields[3]), Double.parseDouble(fields[4]),
+                Double.parseDouble(fields[5]), Double.parseDouble(fields[6]));
+    }
+
+    /// The same metric of two or more runs of one version: the middle of their medians, and the range that all their quartiles cover.
+    /// The quartiles of one run miss what differs from one start of the JVM to the next.
+    static Metric across(List<Metric> runs) {
+        var medians = runs.stream().mapToDouble(Metric::median).sorted().toArray();
+        var middle = (medians[(medians.length - 1) / 2] + medians[medians.length / 2]) / 2;
+        var first = runs.getFirst();
+        return new Metric(first.benchmark, first.metric, first.unit, first.higherIsBetter, middle,
+                runs.stream().mapToDouble(Metric::lower).min().orElseThrow(), runs.stream().mapToDouble(Metric::upper).max().orElseThrow());
+    }
+
+    String key() {
+        return this.benchmark + "\t" + this.metric;
+    }
+
+    /// In percent of this median. From nothing to something counts as 100 percent.
+    double changeTo(Metric after) {
+        var difference = after.median - this.median;
+        return this.median == 0 ? 100 * Math.signum(difference) : 100 * difference / Math.abs(this.median);
+    }
+
+    boolean overlaps(Metric other) {
+        return this.lower <= other.upper && other.lower <= this.upper;
+    }
+
+    boolean isWithinLimit(Metric after) {
+        var fewBytes = isSize() && Math.abs(after.median - this.median) < SMALLEST_BYTES;
+        return fewBytes || Math.abs(changeTo(after)) <= LIMIT;
+    }
+
+    boolean isSize() {
+        return "bytes".equals(this.unit);
+    }
+
+    Verdict verdict(Metric after) {
+        if (isWithinLimit(after)) {
+            return Verdict.NOISE;
+        }
+        if (overlaps(after)) {
+            return Verdict.UNCLEAR;
+        }
+        return after.median > this.median == this.higherIsBetter ? Verdict.BETTER : Verdict.WORSE;
+    }
+
+    String shown() {
+        if (isSize()) {
+            return "%,.0f KB".formatted(this.median / 1024);
+        }
+        return (this.median < 100 ? "%,.1f" : "%,.0f").formatted(this.median);
+    }
+}
+
+/// One metric of both runs; `before` or `after` is null when only the other run has it.
+record Comparison(Metric before, Metric after) {
+
+    static final String TABLE = "%-9s%-32s%-28s%12s%12s%9s";
+    static final String HEADER = TABLE.formatted("", "benchmark", "metric", "before", "after", "change");
+
+    Verdict verdict() {
+        if (this.before == null) {
+            return Verdict.NEW;
+        }
+        return this.after == null ? Verdict.MISSING : this.before.verdict(this.after);
+    }
+
+    void show() {
+        var known = this.before == null ? this.after : this.before;
+        var change = this.before == null || this.after == null ? "" : "%+,.0f%%".formatted(this.before.changeTo(this.after));
+        verdict().log.out(TABLE.formatted(verdict().text(), known.benchmark(), known.metric(), shown(this.before), shown(this.after), change));
+    }
+
+    static String shown(Metric metric) {
+        return metric == null ? "-" : metric.shown();
+    }
+}
+
+static Stream<Metric> metrics(Path file) throws IOException {
+    var lines = Files.readAllLines(file);
+    if (lines.size() < 2 || !lines.getFirst().equals(HEADER)) {
+        throw new IllegalArgumentException("not the output of zdbBench --tsv: " + file);
+    }
+    return lines.stream().skip(1).map(Metric::of);
+}
+
+/// The metrics of one version by their key, in the order of its first file.
+static Map<String, Metric> version(String files) throws IOException {
+    var runs = new LinkedHashMap<String, List<Metric>>();
+    for (var file : files.split(",")) {
+        metrics(Path.of(file)).forEach(metric -> runs.computeIfAbsent(metric.key(), _ -> new ArrayList<>()).add(metric));
+    }
+    var metrics = new LinkedHashMap<String, Metric>();
+    runs.forEach((key, ofMetric) -> metrics.put(key, Metric.across(ofMetric)));
+    return metrics;
+}
+
+static List<Comparison> comparisons(Map<String, Metric> before, Map<String, Metric> after) {
+    return Stream.concat(before.keySet().stream(), after.keySet().stream()).distinct()
+            .map(key -> new Comparison(before.get(key), after.get(key)))
+            .toList();
+}
+
+static void show(List<Comparison> comparisons, boolean all) {
+    var shown = comparisons.stream().filter(comparison -> all || comparison.verdict() != Verdict.NOISE).toList();
+    if (!shown.isEmpty()) {
+        Log.SYSTEM.out(Comparison.HEADER);
+        shown.forEach(Comparison::show);
+    }
+    var counts = comparisons.stream().collect(Collectors.groupingBy(Comparison::verdict, () -> new EnumMap<>(Verdict.class), Collectors.counting()));
+    Log.SYSTEM.out(Stream.of(Verdict.values()).filter(verdict -> verdict != Verdict.MISSING && verdict != Verdict.NEW || counts.containsKey(verdict))
+            .map(verdict -> counts.getOrDefault(verdict, 0L) + " " + verdict.text()).collect(Collectors.joining(", ")));
+    if (counts.containsKey(Verdict.UNCLEAR)) {
+        Log.WARNING.out("unclear: measure again and pass all files of a version, separated by commas");
+    }
+}
+
+String usage() {
+    return """
+            Usage: %1$s <before.tsv>[,<before2.tsv>...] <after.tsv>[,<after2.tsv>...] [--all]
+              --all     Show the metrics within the noise too
+              -help     Show this help
+              -version  Show version
+            Compares outputs of zdbBench --tsv. A change counts beyond %2$.0f%%, and for sizes from %3$.0f KB on.
+            With one file for a version, a rate can seem better or worse by chance: confirm it with two or more, separated by commas.
+            Exit code: 0 nothing got worse, %4$d something got worse or is missing, %5$d wrong usage or unusable file
+            """.formatted(name, Metric.LIMIT, Metric.SMALLEST_BYTES / 1024, WORSE, WRONG_USAGE);
+}
+
+void main(String... args) {
+    IO.println(name + " " + version);
+    var arguments = List.of(args);
+    if (arguments.equals(List.of("-version"))) {
+        return;
+    }
+    if (arguments.equals(List.of("-help"))) {
+        IO.println(usage());
+        return;
+    }
+    var files = arguments.stream().filter(argument -> !argument.equals(ALL)).toList();
+    if (files.size() != 2) {
+        System.err.println(usage());
+        System.exit(WRONG_USAGE);
+    }
+    try {
+        var comparisons = comparisons(version(files.getFirst()), version(files.getLast()));
+        show(comparisons, arguments.contains(ALL));
+        if (comparisons.stream().map(Comparison::verdict).anyMatch(Verdict::fails)) {
+            System.exit(WORSE);
+        }
+    } catch (IOException | IllegalArgumentException failure) {
+        System.err.println("cannot compare: " + failure);
+        System.exit(WRONG_USAGE);
+    }
+}
