@@ -50,6 +50,8 @@ public class JournalFile {
     }
 
     Path file;
+    /// The length up to which this object wrote whole entries. What lies behind it is a part of an entry that failed.
+    long intactLength;
 
     JournalFile(Path file) {
         this.file = file;
@@ -112,16 +114,24 @@ public class JournalFile {
     }
 
     /// Adds one entry and returns the bytes written, only after host storage holds them. A failure leaves no part of the entry.
+    /// When storage does not even let the part be cut, no entry follows until it does: behind a part no entry can be read.
     long append(Entry entry) throws IOException {
-        var intactLength = Files.size(this.file);
+        if (Files.size(this.file) > this.intactLength) {
+            cutToIntactLength();
+        }
         var bytes = framed(entry);
         try (var channel = FileChannel.open(this.file, StandardOpenOption.WRITE, StandardOpenOption.APPEND)) {
             store(channel, bytes);
-            return bytes.length;
         } catch (IOException failure) {
-            cutTo(intactLength, failure);
+            try {
+                cutToIntactLength();
+            } catch (IOException notCut) {
+                failure.addSuppressed(notCut);
+            }
             throw failure;
         }
+        this.intactLength += bytes.length;
+        return bytes.length;
     }
 
     /// A single write may take only a part of the bytes, as on storage that is nearly full.
@@ -133,15 +143,12 @@ public class JournalFile {
         channel.force(true);
     }
 
-    /// Later entries behind a partial one would be lost. An interrupt closes the channel of the entry and would close this one too,
-    /// so it waits until the file is cut.
-    void cutTo(long intactLength, IOException cause) {
+    /// An interrupt closes the channel of the entry and would close this one too, so it waits until the file is cut.
+    void cutToIntactLength() throws IOException {
         var interrupted = Thread.interrupted();
         try (var channel = FileChannel.open(this.file, StandardOpenOption.WRITE)) {
-            channel.truncate(intactLength);
+            channel.truncate(this.intactLength);
             channel.force(true);
-        } catch (IOException failure) {
-            cause.addSuppressed(failure);
         } finally {
             if (interrupted) {
                 Thread.currentThread().interrupt();
@@ -166,6 +173,7 @@ public class JournalFile {
             throw failure;
         }
         Files.move(unfinished, this.file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+        this.intactLength = bytes.size();
     }
 
     static byte[] framed(Entry entry) throws IOException {

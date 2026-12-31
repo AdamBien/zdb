@@ -35,8 +35,9 @@ static final String LOG = "zdb.log";
 static final String STORAGE_FAILED = "XSLA4";
 static final String LARGE = "CREATE TABLE LARGE (ID INT, V VARCHAR(30000))";
 static final String LARGE_COUNT = "SELECT COUNT(*) FROM LARGE";
-/// The largest file of an application with little storage, in the blocks of `ulimit`: 200 or 400 kB, as the shell counts.
-static final int STORAGE_LIMIT = 400;
+/// The largest file of an application with little storage, in the blocks of `ulimit`: 100 or 200 kB, as the shell counts.
+/// The entry of eight large rows exceeds it on its own, so the test does not depend on how the system counts an appended file.
+static final int STORAGE_LIMIT = 200;
 
 /// One session of the application on a running database.
 record Client(Session session, TransactionStatements transactions, SchemaStatements schema, RowStatements rows,
@@ -264,6 +265,18 @@ static long fillStorage(World w) {
     return rows.size() - rejected;
 }
 
+/// Leaves in the journal what a failed confirmation leaves when the file cannot be cut either: a copy of the last entry
+/// without its last bytes. `earlier` is the journal before that entry.
+static void leavePartialEntry(World w, byte[] earlier) {
+    var bytes = bytes(w.log());
+    var partial = Arrays.copyOfRange(bytes, earlier.length, bytes.length - 10);
+    try {
+        Files.write(w.log(), partial, StandardOpenOption.APPEND);
+    } catch (IOException failure) {
+        throw new UncheckedIOException(failure);
+    }
+}
+
 /// Host storage fails for the journal: a folder takes the place of the file. Returns the bytes to repair it with.
 static byte[] breakStorage(World w) {
     var intact = bytes(w.log());
@@ -433,11 +446,30 @@ static List<Case> cases() {
             var confirmed = fillStorage(w);
             w.check("confirmed rows after the crash", "[[" + confirmed + "]]", w.afterStart(LARGE_COUNT));
         }),
+        new Case(R3_2, w -> {
+            var running = w.filled();
+            var client = Client.of(running);
+            var earlier = bytes(w.log());
+            w.check("third row", OK, client.run(THIRD));
+            leavePartialEntry(w, earlier);
+            w.check("row behind the partial entry", OK, client.run("INSERT INTO T VALUES (4, 'd')"));
+            w.stop(running);
+            w.check("confirmed rows after the next start", "[[4]]", w.afterStart(COUNT));
+        }),
+        new Case(R3_2, w -> {
+            var running = w.filled();
+            var earlier = bytes(w.log());
+            w.check("third row", OK, Client.of(running).run(THIRD));
+            leavePartialEntry(w, earlier);
+            w.stop(running);
+            w.check("confirmed rows after a stop behind the partial entry", "[[3]]", w.afterStart(COUNT));
+        }),
         new Case(R3_5, w -> {
             var statements = new ArrayList<>(List.of(T, LARGE));
-            statements.addAll(largeRows(8));
+            statements.addAll(largeRows(2));
+            statements.add("INSERT INTO LARGE SELECT A.ID, A.V FROM LARGE A, LARGE B, LARGE C");
             statements.add(T_ROWS);
-            w.check("full storage", true, w.withLittleStorage(statements).contains(STORAGE_FAILED));
+            w.check("full storage", List.of(STORAGE_FAILED, "ready"), w.withLittleStorage(statements));
             w.check("small rows confirmed after the rejection", TWO_ROWS, w.afterStart(ALL));
         }),
         new Case(R3_4, w -> {

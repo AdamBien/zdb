@@ -229,3 +229,57 @@ Scope.with                                          5%          5%         41%
 Calculation.compared                                4%         40%          0%
 Answering.sourceRows                                0%         18%          0%
 ```
+
+## 05 never write behind a partial entry
+- Date: 2026-12-31
+- Environment: Java 25.0.4.1+8-LTS, Linux aarch64, 8 processors
+- Workload: insert, each confirmed
+- Expectation: a bug fix, so no metric changes. A confirmation asks for the length of the file already, now it also compares it
+- Decision: kept. No metric got worse. The unclear `insert, one unit of work` ran in memory, where no journal is written. The bug: a partial entry that could not be cut stayed in the journal, and entries behind it made the database unreadable after the next start. Found on macOS, where a file size limit also prevents the cut
+
+### Before
+```
+insert, each confirmed: 69,467 operations per second, 3189 runs, 92% of the time in the benchmark
+zdb method                                    own time  with calls  allocation
+Row.key                                            42%         42%         60%
+Changes.requireDistinct                            23%         65%         19%
+Changes.references                                  6%          6%          4%
+Changes.add                                         4%         87%          1%
+OpenSession.words                                   3%          3%          4%
+Calls.answerOf                                      2%        100%          1%
+Table.column                                        2%          2%          0%
+StoredRows.replace                                  2%          2%          0%
+StatementEvent$Kind.of                              2%          2%          0%
+Changes.check                                       1%         74%          0%
+Lexer.next                                          1%          2%          0%
+Changes$Draft.put                                   1%          1%          0%
+Changes.requireColumns                              1%          3%          0%
+Changes.newRow                                      1%          2%          0%
+Lexer.tokens                                        1%          2%          2%
+```
+
+### Result
+```
+         benchmark                       metric                            before       after   change
+unclear  insert, one unit of work        in-memory rate                     8,241       7,355     -11%
+0 better, 0 worse, 1 unclear, 48 noise
+unclear: measure again and pass all files of a version, separated by commas
+
+insert, each confirmed: 75,301 operations per second, 3588 runs, 95% of the time in the benchmark
+zdb method                                    own time  with calls  allocation
+Row.key                                            43%         43%         60%
+Changes.requireDistinct                            24%         67%         21%
+Changes.references                                  8%          8%          6%
+Changes.add                                         4%         89%          2%
+OpenSession.words                                   2%          2%          1%
+Table.column                                        2%          2%          1%
+Calls.answerOf                                      1%        100%          1%
+StatementEvent$Kind.of                              1%          1%          0%
+Changes.check                                       1%         77%          0%
+Changes.newRow                                      1%          2%          0%
+Changes$Draft.put                                   1%          1%          2%
+Lexer.next                                          1%          1%          0%
+Changes.target                                      1%          1%          0%
+Table.firstUnknownColumn                            0%          2%          0%
+Changes.requireDistinctKeys                         0%         68%          0%
+```

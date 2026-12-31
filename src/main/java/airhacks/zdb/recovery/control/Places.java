@@ -80,7 +80,7 @@ public interface Places {
         file.write(List.of(whole, Entry.of(JournalFile.START)));
         var work = RunningWork.configured();
         work.keepChangesIn(new StoredJournal(database, file, definitions, storedRows));
-        var running = RunningDatabases.started(new RunningDatabase(database, definitions, storedRows, work, release));
+        var running = RunningDatabases.started(new RunningDatabase(database, definitions, storedRows, work, file, release));
         return new Started(running, note(entries));
     }
 
@@ -171,7 +171,7 @@ public interface Places {
         running.work().stop();
         try {
             if (running.database().hasStorage()) {
-                JournalFile.in(running.database().place().orElseThrow()).append(Entry.of(JournalFile.STOP));
+                running.file().append(Entry.of(JournalFile.STOP));
             }
         } catch (IOException _) {
             throw Reason.STORAGE_FAILED.of();
