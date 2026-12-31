@@ -1,5 +1,6 @@
 package airhacks.zdb.transactions.control;
 
+import java.util.Locale;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -34,7 +35,7 @@ public class StatedWork {
     }
 
     static Matcher read(Pattern pattern, String statement) {
-        var normalized = statement.strip().toUpperCase().replace("=", " = ").replaceAll("\\s+", " ");
+        var normalized = statement.strip().toUpperCase(Locale.ROOT).replace("=", " = ").replaceAll("\\s+", " ");
         var matcher = pattern.matcher(normalized);
         if (!matcher.matches()) {
             throw Reason.SYNTAX.of(statement.strip());

@@ -1,11 +1,13 @@
 #!/usr/bin/env -S java --source 25
 
 String name = MethodHandles.lookup().lookupClass().getName();
-String version = "2026-12-31.1";
+String version = "2026-12-31.2";
 
 static final Path FOLDER = Path.of("target", "fix");
 static final Path MAIN = Path.of("src", "main");
 static final String TESTS = "test";
+/// The files of the spec, which a new test needs and which fix nothing.
+static final Set<String> SPEC = Set.of("package-info.java", "Requirement.java");
 static final String LAST_COMMIT = "HEAD";
 
 /// Copied from zcl, https://github.com/AdamBien/zcl — zero-dependency colour logger by Adam Bien, trimmed to the levels this script uses.
@@ -99,6 +101,19 @@ static void export(Path folder) throws IOException, InterruptedException {
     }
 }
 
+static boolean isSpec(String file) {
+    return SPEC.contains(Path.of(file).getFileName().toString());
+}
+
+/// Puts the changed spec over the last commit, so a test of a new statement compiles without the fix.
+static void addSpec(Path lastCommit) throws IOException, InterruptedException {
+    for (var file : changed(MAIN.toString()).stream().filter(file -> isSpec(file)).toList()) {
+        var copy = lastCommit.resolve(file);
+        Files.createDirectories(copy.getParent());
+        Files.copy(Path.of(file), copy, StandardCopyOption.REPLACE_EXISTING);
+    }
+}
+
 static Path build(Path main, Path classes) throws IOException, InterruptedException {
     Files.createDirectories(classes);
     var command = new ArrayList<>(List.of("javac", "-d", classes.toString()));
@@ -159,11 +174,12 @@ int prove() throws IOException, InterruptedException {
     remove(FOLDER);
     var lastCommit = FOLDER.resolve("commit");
     export(lastCommit);
+    addSpec(lastCommit);
     if (!isBugCaught(tests, build(lastCommit.resolve(MAIN), FOLDER.resolve("before")))) {
         Log.ERROR.out("no test catches the bug");
         return 1;
     }
-    if (changed(MAIN.toString()).isEmpty()) {
+    if (changed(MAIN.toString()).stream().allMatch(file -> isSpec(file))) {
         Log.SYSTEM.out("the test catches the bug, now change %s and run %s again".formatted(MAIN, name));
         return 1;
     }
@@ -183,6 +199,7 @@ String usage() {
               -version  Show version
             Runs every *Test.java that differs from the last commit with the zdb of that commit, where one has to fail,
             and then all tests with the zdb of the working folder, where none may fail.
+            The spec, package-info.java and Requirement.java, comes from the working folder in both parts.
             Without a change of %2$s it stops after the first part. It commits nothing and writes to %3$s only.
             Needs git, and zunit on the PATH.
             Exit code: 0 the fix is proven, 1 not yet, 2 it cannot be checked

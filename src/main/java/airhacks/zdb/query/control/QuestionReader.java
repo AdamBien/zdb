@@ -4,6 +4,7 @@ import java.math.BigDecimal;
 import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Set;
 import airhacks.zdb.query.control.Expression.And;
 import airhacks.zdb.query.control.Expression.Arithmetic;
@@ -157,13 +158,13 @@ public class QuestionReader {
             throw syntax();
         }
         this.position++;
-        return token.type() == Type.QUOTED ? token.text() : token.text().toUpperCase();
+        return token.type() == Type.QUOTED ? token.text() : token.text().toUpperCase(Locale.ROOT);
     }
 
     boolean seesAlias() {
         var token = peek();
         return token.type() == Type.QUOTED
-                || (token.type() == Type.WORD && !NOT_AN_ALIAS.contains(token.text().toUpperCase()));
+                || (token.type() == Type.WORD && !NOT_AN_ALIAS.contains(token.text().toUpperCase(Locale.ROOT)));
     }
 
     public String optionalAlias() {
@@ -428,7 +429,7 @@ public class QuestionReader {
             throw Reason.INVALID_HINT.of(key, HINT_KEYS);
         }
         var value = hint.substring(separator + 1).strip();
-        return "null".equalsIgnoreCase(value) ? null : value.toUpperCase();
+        return "null".equalsIgnoreCase(value) ? null : value.toUpperCase(Locale.ROOT);
     }
 
     public Expression expression() {
@@ -462,7 +463,7 @@ public class QuestionReader {
         if (peek().type() == Type.SYMBOL && COMPARISONS.contains(peek().text())) {
             var operator = this.tokens.get(this.position++).text();
             if (sees("ALL") || sees("ANY") || sees("SOME")) {
-                throw Reason.NOT_IMPLEMENTED.of("a comparison with " + peek().text().toUpperCase());
+                throw Reason.NOT_IMPLEMENTED.of("a comparison with " + peek().text().toUpperCase(Locale.ROOT));
             }
             return new Comparison("!=".equals(operator) ? "<>" : operator, left, sum());
         }
@@ -598,7 +599,7 @@ public class QuestionReader {
         if (accept("CURRENT")) {
             return new Call("CURRENT_" + identifier(), List.of());
         }
-        if (NOW.contains(peek().text().toUpperCase()) && !peek(1).is("(")) {
+        if (NOW.contains(peek().text().toUpperCase(Locale.ROOT)) && !peek(1).is("(")) {
             return new Call(identifier(), List.of());
         }
         if (peek(1).is("(")) {

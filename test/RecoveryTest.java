@@ -173,7 +173,7 @@ record World(Rn req, Databases databases, Path folder) {
 
     /// What a second application says that runs the statements with little storage and then crashes: each rejection, then "ready".
     List<String> withLittleStorage(List<String> statements) {
-        var command = new ArrayList<>(List.of("sh", "-c", "ulimit -f %d; exec \"$@\"".formatted(STORAGE_LIMIT), "sh",
+        var command = new ArrayList<>(List.of("sh", "-c", "ulimit -f " + STORAGE_LIMIT + "; exec \"$@\"", "sh",
                 ProcessHandle.current().info().command().orElse("java"), "-ea", "--source", "25",
                 "--class-path", System.getProperty("java.class.path"), "test/OtherApplication.java", place().toString()));
         command.addAll(statements);
@@ -245,7 +245,7 @@ static void write(Path file, byte[] bytes) {
 }
 
 static String largeRow(int id) {
-    return "INSERT INTO LARGE VALUES (%d, '%s')".formatted(id, "x".repeat(30_000));
+    return "INSERT INTO LARGE VALUES (" + id + ", '" + "x".repeat(30_000) + "')";
 }
 
 static List<String> largeRows(int rows) {
@@ -431,7 +431,7 @@ static List<Case> cases() {
         }),
         new Case(R3_2, w -> {
             var confirmed = fillStorage(w);
-            w.check("confirmed rows after the crash", "[[%d]]".formatted(confirmed), w.afterStart(LARGE_COUNT));
+            w.check("confirmed rows after the crash", "[[" + confirmed + "]]", w.afterStart(LARGE_COUNT));
         }),
         new Case(R3_5, w -> {
             var statements = new ArrayList<>(List.of(T, LARGE));

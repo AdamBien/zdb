@@ -4,6 +4,7 @@ import java.util.Collection;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -255,7 +256,7 @@ public class Definitions {
     }
 
     String generatedName() {
-        return "SQL%018d".formatted(++this.generatedNames);
+        return String.format(Locale.ROOT, "SQL%018d", ++this.generatedNames);
     }
 
     static Table withRequiredPrimaryKey(Table table) {

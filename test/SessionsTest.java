@@ -340,7 +340,30 @@ static List<Case> statements() {
                 w.check("the first statement ends", "1 rows", ended(first));
                 w.check("the second statement ran after the first", "[[4]]", ended(second));
             }
-        }));
+        }),
+        new Case(R3_11, w -> readsLowerCase(w, "tr-TR")),
+        new Case(R3_11, w -> readsLowerCase(w, "ar-EG")));
+}
+
+/// Runs statements in lower case while the application has the locale, then asks for the same table in the locale of before.
+static void readsLowerCase(World w, String locale) {
+    var before = Locale.getDefault();
+    Locale.setDefault(Locale.forLanguageTag(locale));
+    try {
+        w.unconfirmed("A");
+        var outcomes = new LinkedHashMap<String, String>();
+        outcomes.put("create table item (id int not null primary key, title varchar(10), price decimal(8,2))", NOTHING);
+        outcomes.put("create unique index item_title on item (title)", NOTHING);
+        outcomes.put("insert into item (id, title, price) values (1, 'in time', 1.50)", "1 rows");
+        outcomes.put("commit", NOTHING);
+        outcomes.put("update item set title = 'mini' where id = 1", "1 rows");
+        outcomes.put("select upper(title), lower('LIST'), cast(id as char(3)) from item where title like 'mi%'", "[[MINI, list, 1  ]]");
+        outcomes.put("commit work", NOTHING);
+        outcomes.forEach((sql, outcome) -> w.check("%s: `%s`".formatted(locale, sql), outcome, w.a(sql)));
+    } finally {
+        Locale.setDefault(before);
+    }
+    w.check("in the earlier locale", "[[1, mini, 1.50]]", w.a("SELECT ID, TITLE, PRICE FROM ITEM"));
 }
 
 static List<Case> otherCapabilities() {

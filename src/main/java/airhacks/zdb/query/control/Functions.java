@@ -8,6 +8,7 @@ import java.time.temporal.ChronoField;
 import java.time.temporal.ChronoUnit;
 import java.time.temporal.TemporalAccessor;
 import java.util.List;
+import java.util.Locale;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
@@ -66,8 +67,8 @@ public interface Functions {
             return null;
         }
         return switch (name) {
-            case "UPPER", "UCASE" -> text(arguments, 0).toUpperCase();
-            case "LOWER", "LCASE" -> text(arguments, 0).toLowerCase();
+            case "UPPER", "UCASE" -> text(arguments, 0).toUpperCase(Locale.ROOT);
+            case "LOWER", "LCASE" -> text(arguments, 0).toLowerCase(Locale.ROOT);
             case "LENGTH" -> (long) text(arguments, 0).length();
             case "TRIM" -> trim(text(arguments, 0), text(arguments, 1), text(arguments, 2));
             case "LTRIM" -> text(arguments, 0).stripLeading();

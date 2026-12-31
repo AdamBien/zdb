@@ -36,6 +36,7 @@
 /// - R3.8 — The BC shall accept values for a question and for a statement that adds, changes or removes rows.
 /// - R3.9 — When the application sends the same statement again, the BC shall run it again.
 /// - R3.10 — When a statement arrives while another statement of the same session runs, the BC shall run it after the first one ends.
+/// - R3.11 — The BC shall read keywords and unquoted names the same way in every locale of the application.
 ///
 /// ### R4: Statements of the other capabilities
 /// - R4.1 — When the statement defines, changes or removes a definition, the BC shall do what `schema` states for that statement.

@@ -2,6 +2,7 @@ package airhacks.zdb.schema.control;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Set;
 import airhacks.zdb.schema.control.Rejection.Reason;
 
@@ -33,7 +34,7 @@ public class StatementReader {
         }
 
         String identifier() {
-            return this.type == Type.QUOTED ? this.text : this.text.toUpperCase();
+            return this.type == Type.QUOTED ? this.text : this.text.toUpperCase(Locale.ROOT);
         }
     }
 
@@ -294,6 +295,6 @@ public class StatementReader {
     boolean seesAlias() {
         var token = peek();
         return token != null && (token.type() == Token.Type.QUOTED
-                || (token.type() == Token.Type.WORD && !ALIAS_STOPPERS.contains(token.text().toUpperCase())));
+                || (token.type() == Token.Type.WORD && !ALIAS_STOPPERS.contains(token.text().toUpperCase(Locale.ROOT))));
     }
 }

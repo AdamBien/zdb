@@ -55,6 +55,8 @@ public @interface Requirement {
         R3_9("R3.9", "When the application sends the same statement again, the BC shall run it again."),
         /// When a statement arrives while another statement of the same session runs, the BC shall run it after the first one ends.
         R3_10("R3.10", "When a statement arrives while another statement of the same session runs, the BC shall run it after the first one ends."),
+
+        R3_11("R3.11", "The BC shall read keywords and unquoted names the same way in every locale of the application."),
         /// When the statement defines, changes or removes a definition, the BC shall do what `schema` states for that statement.
         R4_1("R4.1", "When the statement defines, changes or removes a definition, the BC shall do what `schema` states for that statement."),
         /// When the statement adds, changes or removes rows, the BC shall do what `rows` states for that statement.

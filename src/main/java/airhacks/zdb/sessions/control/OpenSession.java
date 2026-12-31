@@ -2,6 +2,7 @@ package airhacks.zdb.sessions.control;
 
 import static airhacks.zdb.sessions.Requirement.Rn.*;
 import java.util.List;
+import java.util.Locale;
 import java.util.Optional;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
@@ -172,7 +173,7 @@ public class OpenSession {
         if (statement.startsWith("(")) {
             return List.of("(");
         }
-        return List.of(statement.toUpperCase().replace("=", " = ").split("\\s+"));
+        return List.of(statement.toUpperCase(Locale.ROOT).replace("=", " = ").split("\\s+"));
     }
 
     /// As Derby, a session takes no end mark of a statement, so it takes no second statement behind one.
