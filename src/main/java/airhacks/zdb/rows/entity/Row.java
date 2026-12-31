@@ -4,7 +4,6 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
-import java.util.Objects;
 import java.util.Optional;
 
 /// One entry of a table: a value per column, in the order of the columns. A column without a value holds `null`.
@@ -30,7 +29,14 @@ public record Row(List<Object> values) {
 
     /// The values a key, an index or a foreign key compares. A row that lacks one of them shares its key with no row.
     public Optional<List<Object>> key(List<Integer> positions) {
-        var key = positions.stream().map(this.values::get).toList();
-        return key.stream().allMatch(Objects::nonNull) ? Optional.of(key) : Optional.empty();
+        var key = new Object[positions.size()];
+        for (var index = 0; index < key.length; index++) {
+            var value = this.values.get(positions.get(index));
+            if (value == null) {
+                return Optional.empty();
+            }
+            key[index] = value;
+        }
+        return Optional.of(List.of(key));
     }
 }

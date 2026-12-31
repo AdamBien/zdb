@@ -283,3 +283,90 @@ Changes.target                                      1%          1%          0%
 Table.firstUnknownColumn                            0%          2%          0%
 Changes.requireDistinctKeys                         0%         68%          0%
 ```
+
+## 06 Row key
+- Date: 2026-12-31
+- Environment: Java 25.0.2+10-LTS, Mac OS X aarch64, 18 processors
+- Workload: insert, each confirmed
+- Expectation: the in-memory rate of `insert, each confirmed` rises by at least 30 %, because `Row.key` (49 %) no longer runs two streams per row; the in-memory rates of `insert` and `update by key` in every table size, of `insert, one unit of work` and of `update by key, one unit of work` rise too, since each of these statements builds the key of every row. The persistent rate of `insert, each confirmed` stays, since it waits for the disk. Selects, stored sizes and heap stay as they are, because a key is not kept
+- Decision: kept. The expectation held. `insert, each confirmed`, measured alone, four times each in turn, is 57 % faster in memory, from about 79,800 to 125,300 operations per second, and `Row.key` fell from 49 % to 15 % of the time. The check gave only an unclear +13 % for it, because its two measurements before the change were far apart, 39,719 and 26,390. Inserts into a table of 1000 to 16000 rows are 41 to 100 % faster, updates by key 45 to 63 %. In one unit of work, inserts and updates are faster on disk too, by 71 % and 48 %. The persistent rate of `insert, each confirmed` stays within the noise, and so do selects, stored sizes and heap. `cursors, one unit of work` and `create, fill and drop a table`, reported as unclear, do not differ: measured alone, by 1 % and less
+
+### Before
+```
+insert, each confirmed: 73.265 operations per second, 3548 runs, 97% of the time in the benchmark
+method                                        own time  with calls  allocation
+Row.key                                            49%         49%         55%
+Changes.requireDistinct                            26%         74%         17%
+Changes.references                                  7%          7%          9%
+Changes.add                                         4%         93%          2%
+StatementEvent$Kind.of                              1%          1%          0%
+StoredRows.replace                                  1%          1%          1%
+Changes$Draft.put                                   1%          1%          1%
+Lexer.next                                          1%          1%          1%
+Calls.answerOf                                      1%        100%          2%
+Changes.check                                       1%         83%          1%
+Changes.newRow                                      1%          2%          0%
+Lexer.tokens                                        0%          1%          0%
+Changes.requireColumns                              0%          1%          0%
+Changes$Target.positions                            0%          1%          0%
+Changes.requireDistinctKeys                         0%         76%          0%
+```
+
+### Result
+```
+         benchmark                       metric                            before       after   change
+unclear  insert, each confirmed          in-memory rate                    33.054      37.214     +13%
+better   insert, one unit of work        in-memory rate                     8.573      14.037     +64%
+better   insert, one unit of work        persistent rate                    7.162      12.259     +71%
+better   update by key, one unit of work in-memory rate                     3.883       5.907     +52%
+better   update by key, one unit of work persistent rate                    3.805       5.647     +48%
+unclear  cursors, one unit of work       in-memory rate                     2.876       3.298     +15%
+unclear  create, fill and drop a table   in-memory rate                     5.840       6.474     +11%
+better   update by key                   in-memory rate, 1000 rows          7.249      11.042     +52%
+better   update by key                   in-memory rate, 4000 rows          2.242       3.654     +63%
+better   update by key                   in-memory rate, 16000 rows           562         813     +45%
+better   insert                          in-memory rate, 1000 rows         10.653      15.047     +41%
+better   insert                          in-memory rate, 4000 rows          2.889       5.775    +100%
+better   insert                          in-memory rate, 16000 rows           735       1.172     +59%
+10 better, 0 worse, 3 unclear, 36 noise
+unclear: measure again and pass all files of a version, separated by commas
+
+insert, each confirmed: 106.127 operations per second, 5131 runs, 97% of the time in the benchmark
+method                                        own time  with calls  allocation
+Changes.requireDistinct                            41%         56%         36%
+Row.key                                            15%         15%         16%
+Changes.references                                 13%         13%         14%
+Changes.add                                         9%         89%          5%
+StatementEvent$Kind.of                              4%          4%          1%
+Table.column                                        2%          2%          2%
+OpenSession.words                                   2%          2%          4%
+Changes$Draft.put                                   1%          1%          3%
+Changes.requireDistinctKeys                         1%         58%          1%
+Changes.requireColumns                              1%          3%          1%
+Changes$Target.positions                            1%          2%          1%
+Lexer.next                                          1%          1%          1%
+Table.firstUnknownColumn                            1%          3%          1%
+QuestionReader.accept                               1%          1%          0%
+StoredRows.replace                                  1%          1%          1%
+```
+
+### Alone
+```
+insert, each confirmed, alone, 4 times each in turn: better, +57%
+before  79.176  79.772  79.918  80.226 operations per second
+after   123.772  124.346  126.194  126.426 operations per second
+```
+
+### Alone
+```
+cursors, one unit of work, alone, 4 times each in turn: no difference, -1%
+before  3.285  3.314  3.325  3.338 operations per second
+after   3.290  3.295  3.297  3.326 operations per second
+```
+
+### Alone
+```
+create, fill and drop a table, alone, 4 times each in turn: no difference, -0%
+before  6.857  7.011  7.029  7.061 operations per second
+after   6.871  6.984  6.998  7.007 operations per second
+```

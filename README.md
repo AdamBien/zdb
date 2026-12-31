@@ -290,6 +290,8 @@ zprofile app.jfr
 zfix
 ```
 
+With a coding agent, the [`/bug-fix`](https://github.com/AdamBien/airails/tree/main/java/bug-fix) skill from [airails.dev](https://airails.dev) follows the steps below.
+
 1. When the fix will be on a path that every statement or confirmation takes, first open a round of [Performance changes](#performance-changes), with the expectation that no metric changes. A round starts only while all tests pass, so it comes before the new test.
 2. Write a test that fails because of the bug, labelled with the spec statement that the bug breaks. Without such a statement, extend the spec first.
 3. Run `zfix`: the test has to fail with the zdb of the last commit, for the expected reason.
@@ -302,6 +304,8 @@ zfix
 
 [zround](https://github.com/AdamBien/zround) checks whether one change of zdb made it faster or smaller without making anything else worse. Its README explains the steps of a round. The scripts `zround`, `zcompare` and `zprofile` have to be on the PATH.
 
+With a coding agent, the [`/performance-round`](https://github.com/AdamBien/airails/tree/main/java/performance-round) skill from [airails.dev](https://airails.dev) leads through a round.
+
 ```
 zround start "Row key" "insert, each confirmed"
 zround check
@@ -310,6 +314,7 @@ zround confirm "insert, 1000 rows"
 
 - The workloads come from `zdbBench`, `./zdbBench -help` lists them.
 - The log is [`benchmarks/rounds.md`](benchmarks/rounds.md). Commit it together with the change, or alone when the change is discarded.
+- [What the rounds achieved](benchmarks/README.md) sums up the gains. When a kept round brings one, add it there together with the decision, and commit both with the change.
 - A full `check` takes about four minutes. Leave the machine alone meanwhile.
 - `confirm` measures in memory only, so it cannot settle a doubt about a persistent rate or a size. For these, run `check` again: it adds measurements.
 
