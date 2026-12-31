@@ -168,3 +168,64 @@ Lexer.next                                          1%          1%          0%
 Changes.target                                      1%          1%          0%
 Changes.check                                       0%         75%          0%
 ```
+
+## 04 resolve columns once
+- Date: 2026-12-31
+- Environment: Java 25.0.4.1+8-LTS, Linux aarch64, 8 processors
+- Workload: select by key, 16000 rows
+- Expectation: `select by key` in the largest table at least 50 % faster, joins and other questions with a condition faster too, `Scope.resolve` below 15 % of the time, no metric worse. Changes are not faster, since their time goes into other methods.
+- Decision: kept. `select by key` is 3.5 times as fast in the largest table, joins 2.9 times, and `Scope.resolve` fell from 54 % to 7 % of the time. Updates by key are about 40 % faster too, which was not expected: they look for their row with the same condition. `insert` with 1000 rows, reported as worse, is not: measured alone, four times each in turn, it differs by less than 1 %, and so does `insert, one unit of work`.
+
+### Before
+```
+select by key, 16000 rows: 765 operations per second, 73 runs, 95% of the time in the benchmark
+zdb method                                    own time  with calls  allocation
+Scope.resolve                                      54%         54%         98%
+Calculation.value                                  20%         88%          0%
+Calculation.holds                                  11%         88%          0%
+Answering.namedRows                                 6%          6%          1%
+Answering.selected                                  4%         99%          0%
+Calculation.compared                                3%         80%          0%
+Scope.with                                          2%          2%          1%
+Answering.sourceRows                                0%          6%          0%
+```
+
+### Result
+```
+         benchmark                       metric                            before       after   change
+unclear  insert, one unit of work        in-memory rate                     9,079       7,494     -17%
+better   select by key                   in-memory rate                     5,589      17,312    +210%
+better   select by key                   persistent rate                    5,639      17,314    +207%
+better   count and sum of all rows       in-memory rate                     5,061      11,710    +131%
+better   count and sum of all rows       persistent rate                    5,054      11,947    +136%
+better   update by key, one unit of work in-memory rate                     2,584       3,615     +40%
+better   update by key, one unit of work persistent rate                    2,578       3,658     +42%
+better   cursors, one unit of work       in-memory rate                     1,291       3,304    +156%
+better   cursors, one unit of work       persistent rate                    1,296       3,296    +154%
+better   join                            in-memory rate                      18.1        52.5    +191%
+better   rows of a subquery              in-memory rate                      23.7        63.2    +167%
+better   sort by text                    in-memory rate                     4,501       6,873     +53%
+better   group and count                 in-memory rate                    13,008      25,379     +95%
+better   select by another column        in-memory rate                    22,020      58,777    +167%
+better   select by key                   in-memory rate, 1000 rows          9,459      33,177    +251%
+better   select by key                   in-memory rate, 4000 rows          2,610       7,821    +200%
+better   select by key                   in-memory rate, 16000 rows           704       2,433    +246%
+better   update by key                   in-memory rate, 1000 rows          5,278       7,225     +37%
+better   update by key                   in-memory rate, 4000 rows          1,474       2,141     +45%
+better   update by key                   in-memory rate, 16000 rows           322         449     +40%
+worse    insert                          in-memory rate, 1000 rows         10,910       9,755     -11%
+better   insert                          in-memory rate, 16000 rows           653         723     +11%
+20 better, 1 worse, 1 unclear, 27 noise
+unclear: measure again and pass all files of a version, separated by commas
+
+select by key, 16000 rows: 2,248 operations per second, 213 runs, 95% of the time in the benchmark
+zdb method                                    own time  with calls  allocation
+Calculation.value                                  38%         62%          0%
+Answering.namedRows                                18%         18%          9%
+Calculation.holds                                  15%         65%          0%
+Answering.selected                                 11%         98%          0%
+Scope.resolve                                       7%          7%         50%
+Scope.with                                          5%          5%         41%
+Calculation.compared                                4%         40%          0%
+Answering.sourceRows                                0%         18%          0%
+```
