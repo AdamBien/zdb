@@ -1,6 +1,6 @@
 # Rounds
 
-Each round is one change of zdb for speed or memory, measured before and after with `zdbRound`.
+Each round is one change of zdb for speed or memory, measured before and after with `zround`.
 Write the expectation before the change, and the decision, kept or discarded and why, after the check.
 
 ## 01 release the rows of a removed table

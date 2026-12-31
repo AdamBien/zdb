@@ -4,7 +4,8 @@ zdb is an embedded relational database without dependencies. The process lives i
 
 - `/sbce` — the spec comes before the code; a new or changed statement needs the user's approval
 - `/bug-fix` — the loop for fixing a bug
-- `/java-cli-script` — for the `zdb*` scripts
+- `/performance-round` — the loop for improving speed or memory
+- `/java-cli-script` — for `zdbBench`
 - Build and test with `zb`. Maven only publishes to Maven Central; never run it locally.
 
 Skills are installed from [airails.dev](https://airails.dev).
@@ -19,5 +20,5 @@ Skills are installed from [airails.dev](https://airails.dev).
 
 - Commit or push. A push to `main` publishes a release.
 - Run anything else while a benchmark runs.
-- Shorten `zdbBench` by hand; use `--trial`.
-- Report a speed gain without `zdbCompare`.
+- Shorten `zdbBench` by hand; use `zround check --trial`.
+- Report a speed gain without `zround check`.

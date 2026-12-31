@@ -255,16 +255,16 @@ Measured on Linux with Java 25 and 9 cores, as the wall-clock time of `zb`.
 
 ## Profiling
 
-[`zdbProfile`](zdbProfile) shows which methods of zdb cost the most time and memory. It records a workload of [`zdbBench`](zdbBench) with JDK Flight Recorder and needs a built `zbo/zdb.jar`:
+`zprofile` from [zround](https://github.com/AdamBien/zround) shows which methods of zdb cost the most time and memory. It records a workload of [`zdbBench`](zdbBench) with JDK Flight Recorder and needs a built `zbo/zdb.jar`:
 
 ```
-./zdbProfile "insert, each confirmed" --seconds 5
+zprofile "insert, each confirmed" --seconds 5
 ```
 
 The first rows of its table:
 
 ```
-zdb method                                    own time  with calls  allocation
+method                                        own time  with calls  allocation
 Row.key                                            47%         47%         54%
 Changes.requireDistinct                            22%         69%         20%
 Changes.references                                  9%          9%          6%
@@ -277,10 +277,10 @@ Changes.references                                  9%          9%          6%
 It also reads the recording of an application, such as the `app.jfr` from [Observability](#observability):
 
 ```
-./zdbProfile app.jfr
+zprofile app.jfr
 ```
 
-`./zdbBench -help` lists the workloads, `./zdbProfile -help` the options. Recordings are kept in `target/profiles`.
+`./zdbBench -help` lists the workloads, `zprofile -help` the options. Recordings are kept in `target/profiles`.
 
 ## Bug fixes
 
@@ -295,53 +295,34 @@ zfix
 3. Run `zfix`: the test has to fail with the zdb of the last commit, for the expected reason.
 4. Make the smallest change that removes the cause.
 5. Run `zfix` again: the test still fails with the zdb of the last commit, and all tests pass with the change. It exits with 0 only then.
-6. End the round, if there is one, with `./zdbRound check` and a decision.
+6. End the round, if there is one, with `zround check` and a decision.
 7. Commit the fix by itself, together with its test.
 
 ## Performance changes
 
-[`zdbRound`](zdbRound) checks whether one change of zdb made it faster or smaller without making anything else worse. Such a round starts before the change, with a title and a workload of `zdbBench`:
+[zround](https://github.com/AdamBien/zround) checks whether one change of zdb made it faster or smaller without making anything else worse. Its README explains the steps of a round. The scripts `zround`, `zcompare` and `zprofile` have to be on the PATH.
 
 ```
-./zdbRound start "Row key" "insert, each confirmed"
+zround start "Row key" "insert, each confirmed"
+zround check
+zround confirm "insert, 1000 rows"
 ```
 
-1. `start` tests and profiles zdb as it is, and adds an entry to `benchmarks/rounds.md`.
-2. Replace `open` behind `Expectation:` in that entry, then change the code.
-3. `./zdbRound check` tests the change, measures it in turn with the zdb of the start, and adds the comparison and a new profile to the entry.
-4. Replace `open` behind `Decision:` with kept or discarded, and why.
-
-- `check` needs the expectation, and the next `start` needs the decision. A failing test ends either before anything is measured.
-- Leave the machine alone during `check`: other load distorts the measurements.
-- [`zdbCompare`](zdbCompare) decides what counts as worse. `check` exits with 0 when nothing got worse, 1 when something did, and 2 when the round cannot go on.
-- Another `check` of the same change adds measurements, a different change starts over.
-- `check` neither commits nor reverts the change. It keeps it as `change.patch`, with the measurements and recordings, in `target/rounds`; a round cannot go on when that folder is deleted.
+- The workloads come from `zdbBench`, `./zdbBench -help` lists them.
+- The log is [`benchmarks/rounds.md`](benchmarks/rounds.md). Commit it together with the change, or alone when the change is discarded.
+- A full `check` takes about four minutes. Leave the machine alone meanwhile.
+- `confirm` measures in memory only, so it cannot settle a doubt about a persistent rate or a size. For these, run `check` again: it adds measurements.
 
 ### Before a release
 
-`zdbRound release` compares zdb as it is with the last release and with the anchor, and needs no round:
-
 ```
-./zdbRound release
+zround release
 ```
 
-- It downloads both jars from the [GitHub releases](https://github.com/AdamBien/zdb/releases) into `target/releases`. `benchmarks/anchor.txt` names the anchor by its tag. To compare with other jars, name them: `./zdbRound release last.jar anchor.jar`.
-- The last release shows a sudden loss. The anchor is an older release that stays the same from one comparison to the next, so it shows many small losses that each pass as noise.
-- It takes about five minutes, because it runs all tests and then measures each of the three versions twice, in turn.
-- It keeps the metrics as `benchmarks/<version>.tsv`, so set the version in `version.txt` first. `zdbCompare` reads these files too: sizes compare well between them, speeds only when they come from the same machine and JDK.
-- It exits with 0 when nothing got worse, 1 when something did, and 2 when it cannot go on.
-
-### Trying the scripts
-
-`--trial` measures everything once and without warm-up, to try a script and not zdb. It works with `./zdbRound check`, `./zdbRound release` and `./zdbBench`:
-
-```
-./zdbRound release --trial
-```
-
-- A trial proves nothing: `zdbCompare` says so and exits with 3, and nothing of it gets into `benchmarks`.
-- `zdbBench --tsv` starts with a line that tells how often it measured. `zdbCompare` refuses files that differ in it or lack it.
-- A `zdbBench` shortened by hand counts as a trial too.
+- Set the version in `version.txt` first, and commit it with the change. `release` keeps the metrics as `benchmarks/<version>.tsv`: commit this file too, before the push.
+- It compares zdb with the last release and with the anchor in `benchmarks/anchor.txt`, and takes about five minutes.
+- Run it on the machine that measured the earlier versions, since speeds do not compare otherwise. Each file names its environment.
+- When it suggests a new anchor, run `zround anchor` after the push, once the release is published.
 
 ---
 

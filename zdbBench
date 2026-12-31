@@ -6,7 +6,7 @@ import airhacks.zdb.recovery.boundary.Databases;
 import airhacks.zdb.recovery.control.RunningDatabase;
 
 String name = MethodHandles.lookup().lookupClass().getName();
-String version = "2026-12-31.1";
+String version = "2026-12-31.2";
 
 static final int ROWS = 2_000;
 static final int CONFIRMED_ROWS = 200;
@@ -39,7 +39,7 @@ record Effort(int warmUps, int runs, int heapRuns) {
         return this.warmUps + this.runs;
     }
 
-    /// `zdbCompare` compares only measurements with the same remark, and takes none with the word trial for a result.
+    /// `zcompare` compares only measurements with the same remark, and takes none with the word trial for a result.
     String remark() {
         return "# Measured: %s%d runs after %d warm-ups, %d heap runs".formatted(isTrial() ? "trial, " : "", this.runs, this.warmUps, this.heapRuns);
     }
@@ -586,7 +586,7 @@ String usage() {
     return """
             Usage: %1$s [options]
               without options              Measure everything and print tables
-              --tsv                        Measure everything and print one tab-separated line per metric, for zdbCompare
+              --tsv                        Measure everything and print one tab-separated line per metric, for zcompare
               --trial                      Measure everything once without warm-up, with or without --tsv: to try a script, not zdb
               --only <name> [--seconds n]  Repeat one benchmark for n seconds, %2$d by default, to record it with JFR
               -help                        Show this help
