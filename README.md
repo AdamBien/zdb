@@ -284,17 +284,17 @@ It also reads the recording of an application, such as the `app.jfr` from [Obser
 
 ## Bug fixes
 
-[`zdbFix`](zdbFix) proves that a test catches a bug and that the change fixes it. It needs git, and compares with the last commit:
+[zfix](https://github.com/AdamBien/zfix) proves that a test catches a bug and that the change fixes it. It compares with the last commit, and has to be on the PATH:
 
 ```
-./zdbFix
+zfix
 ```
 
 1. When the fix will be on a path that every statement or confirmation takes, first open a round of [Performance changes](#performance-changes), with the expectation that no metric changes. A round starts only while all tests pass, so it comes before the new test.
 2. Write a test that fails because of the bug, labelled with the spec statement that the bug breaks. Without such a statement, extend the spec first.
-3. Run `./zdbFix`: the test has to fail with the zdb of the last commit, for the expected reason.
+3. Run `zfix`: the test has to fail with the zdb of the last commit, for the expected reason.
 4. Make the smallest change that removes the cause.
-5. Run `./zdbFix` again: the test still fails with the zdb of the last commit, and all tests pass with the change. It exits with 0 only then.
+5. Run `zfix` again: the test still fails with the zdb of the last commit, and all tests pass with the change. It exits with 0 only then.
 6. End the round, if there is one, with `./zdbRound check` and a decision.
 7. Commit the fix by itself, together with its test.
 
