@@ -331,6 +331,18 @@ It also reads the recording of an application, such as the `app.jfr` from [Obser
 - It keeps the metrics as `benchmarks/<version>.tsv`, so set the version in `version.txt` first. `zdbCompare` reads these files too: sizes compare well between them, speeds only when they come from the same machine and JDK.
 - It exits with 0 when nothing got worse, 1 when something did, and 2 when it cannot go on.
 
+### Trying the scripts
+
+`--trial` measures everything once and without warm-up, to try a script and not zdb. It works with `./zdbRound check`, `./zdbRound release` and `./zdbBench`:
+
+```
+./zdbRound release --trial
+```
+
+- A trial proves nothing: `zdbCompare` says so and exits with 3, and nothing of it gets into `benchmarks`.
+- `zdbBench --tsv` starts with a line that tells how often it measured. `zdbCompare` refuses files that differ in it or lack it.
+- A `zdbBench` shortened by hand counts as a trial too.
+
 ---
 
 zdb was created live during the [airhacks.live](https://airhacks.live) workshop [LLM-Assisted Legacy System Migration to Modern Java](https://workshops.adam-bien.com/llm-assisted-legacy-system-migration-to-modern-java.htm) on Thursday, December 17th, 2026.

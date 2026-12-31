@@ -1,14 +1,18 @@
 #!/usr/bin/env -S java --source 25
 
 String name = MethodHandles.lookup().lookupClass().getName();
-String version = "2026-12-31.1";
+String version = "2026-12-31.2";
 
 static final String ALL = "--all";
 /// Starts a line that `zdbRound release` adds about the version, such as the date and the machine.
 static final String REMARK = "#";
+/// Starts the line of `zdbBench` that tells how often it measured.
+static final String MEASURED = REMARK + " Measured: ";
+static final String TRIAL = "trial";
 static final String HEADER = "benchmark\tmetric\tunit\tbetter\tmedian\tlower quartile\tupper quartile";
 static final int WORSE = 1;
 static final int WRONG_USAGE = 2;
+static final int NO_RESULT = 3;
 
 /// Copied from zcl, https://github.com/AdamBien/zcl — zero-dependency colour logger by Adam Bien, trimmed to the levels this script uses.
 enum Log {
@@ -171,6 +175,24 @@ static Stream<Metric> metrics(Path file) throws IOException {
     return lines.stream().skip(1).map(Metric::of);
 }
 
+static String measured(Path file) throws IOException {
+    return Files.readAllLines(file).stream().filter(line -> line.startsWith(MEASURED)).findFirst().map(line -> line.substring(MEASURED.length()))
+            .orElseThrow(() -> new IllegalArgumentException("%s does not tell how it was measured, measure again".formatted(file)));
+}
+
+/// How all files were measured. A short measurement differs from a long one of the same version, so they do not compare.
+static String measuredAlike(List<String> versions) throws IOException {
+    var files = new LinkedHashMap<String, String>();
+    for (var file : versions.stream().flatMap(version -> Stream.of(version.split(","))).toList()) {
+        files.putIfAbsent(measured(Path.of(file)), file);
+    }
+    if (files.size() > 1) {
+        throw new IllegalArgumentException("measured in different ways: " + files.entrySet().stream()
+                .map(entry -> "%s (%s)".formatted(entry.getKey(), entry.getValue())).collect(Collectors.joining("; ")));
+    }
+    return files.keySet().iterator().next();
+}
+
 /// The metrics of one version by their key, in the order of its first file.
 static Map<String, Metric> version(String files) throws IOException {
     var runs = new LinkedHashMap<String, List<Metric>>();
@@ -209,9 +231,11 @@ String usage() {
               -help     Show this help
               -version  Show version
             Compares outputs of zdbBench --tsv. A change counts beyond %2$.0f%%, and for sizes from %3$.0f KB on.
+            It takes only files that were measured the same way, as their line `%7$s` tells.
             With one file for a version, a rate can seem better or worse by chance: confirm it with two or more, separated by commas.
-            Exit code: 0 nothing got worse, %4$d something got worse or is missing, %5$d wrong usage or unusable file
-            """.formatted(name, Metric.LIMIT, Metric.SMALLEST_BYTES / 1024, WORSE, WRONG_USAGE);
+            Exit code: 0 nothing got worse, %4$d something got worse or is missing, %5$d wrong usage or unusable files,
+                       %6$d a trial, which proves nothing
+            """.formatted(name, Metric.LIMIT, Metric.SMALLEST_BYTES / 1024, WORSE, WRONG_USAGE, NO_RESULT, MEASURED.strip());
 }
 
 void main(String... args) {
@@ -230,13 +254,18 @@ void main(String... args) {
         System.exit(WRONG_USAGE);
     }
     try {
+        var measured = measuredAlike(files);
         var comparisons = comparisons(version(files.getFirst()), version(files.getLast()));
         show(comparisons, arguments.contains(ALL));
+        if (measured.startsWith(TRIAL)) {
+            Log.ERROR.out("a trial: this comparison proves nothing");
+            System.exit(NO_RESULT);
+        }
         if (comparisons.stream().map(Comparison::verdict).anyMatch(Verdict::fails)) {
             System.exit(WORSE);
         }
     } catch (IOException | IllegalArgumentException failure) {
-        System.err.println("cannot compare: " + failure);
+        System.err.println("cannot compare: " + failure.getMessage());
         System.exit(WRONG_USAGE);
     }
 }

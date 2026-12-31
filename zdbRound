@@ -2,7 +2,7 @@
 import module java.net.http;
 
 String name = MethodHandles.lookup().lookupClass().getName();
-String version = "2026-12-31.3";
+String version = "2026-12-31.4";
 
 static final Path HISTORY = Path.of("benchmarks");
 static final Path LOG_FILE = HISTORY.resolve("rounds.md");
@@ -23,6 +23,9 @@ static final String ANCHOR = "anchor";
 static final String NOW = "now";
 /// With one measurement for each side, a rate can seem better or worse by chance.
 static final int PAIRS = 2;
+static final String TRIAL = "--trial";
+/// The exit code of `zdbCompare` for measurements that prove nothing.
+static final int NO_RESULT = 3;
 
 /// Copied from zcl, https://github.com/AdamBien/zcl — zero-dependency colour logger by Adam Bien, trimmed to the levels this script uses.
 enum Log {
@@ -105,9 +108,13 @@ record Round(int number, String title, String workload, String expectation, Stri
         return folder().resolve(fileName);
     }
 
-    /// The measurements of one side, in the order they were taken.
     List<Path> measurements(String side) throws IOException {
-        try (var files = Files.list(folder())) {
+        return Round.measurements(folder(), side);
+    }
+
+    /// The measurements of one side, in the order they were taken.
+    static List<Path> measurements(Path folder, String side) throws IOException {
+        try (var files = Files.list(folder)) {
             return files.filter(file -> file.getFileName().toString().matches(side + "\\d+\\.tsv")).sorted().toList();
         }
     }
@@ -214,23 +221,20 @@ static void test(Path classes) throws IOException, InterruptedException {
 
 /// Measures one after the other, because two benchmarks at the same time slow each other down, and in the order before, after,
 /// after, before: a machine that gets slower meanwhile slows down both sides alike.
-static void measure(Round round) throws IOException, InterruptedException {
-    var taken = round.measurements(AFTER).size();
+static void measure(Round round, Path folder, boolean trial) throws IOException, InterruptedException {
+    var taken = Round.measurements(folder, AFTER).size();
     for (var pair = taken + 1; pair <= taken + PAIRS; pair++) {
         for (var side : pair % 2 == 1 ? List.of(BEFORE, AFTER) : List.of(AFTER, BEFORE)) {
             Log.INFO.out("measure %s, %d of %d, leave the machine alone".formatted(side, pair - taken, PAIRS));
-            measure(round, side, pair);
+            // Both sides use the benchmark as it was at the start, so a change of the benchmark never looks like a change of zdb.
+            Files.writeString(folder.resolve("%s%d.tsv".formatted(side, pair)), metrics(round.file(BENCHMARK), round.file(side), trial));
         }
     }
 }
 
-/// Both sides use the benchmark as it was at the start, so a change of the benchmark never looks like a change of zdb.
-static void measure(Round round, String side, int number) throws IOException, InterruptedException {
-    Files.writeString(round.file("%s%d.tsv".formatted(side, number)), metrics(round.file(BENCHMARK), round.file(side)));
-}
-
-static String metrics(Path benchmark, Path zdb) throws IOException, InterruptedException {
-    return run("java", "--source", "25", "-cp", zdb.toString(), benchmark.toString(), "--tsv").orStop("the benchmark failed");
+static String metrics(Path benchmark, Path zdb, boolean trial) throws IOException, InterruptedException {
+    var command = List.of("java", "--source", "25", "-cp", zdb.toString(), benchmark.toString(), "--tsv");
+    return run(Map.of(), trial ? Stream.concat(command.stream(), Stream.of(TRIAL)).toList() : command).orStop("the benchmark failed");
 }
 
 /// The table of the profile without what surrounds it. This depends on the output of `zdbProfile`: its first line is the version,
@@ -295,7 +299,7 @@ static void requireWorkload(String workload, Path classes) throws IOException, I
 /// Tests the change, measures it in turn with the zdb of the start, and writes the result into the log.
 /// The expectation has to be there before, so the result cannot shape it.
 /// The answer is the exit code of `zdbCompare`: 0 when nothing got worse.
-int check() throws IOException, InterruptedException {
+int check(boolean trial) throws IOException, InterruptedException {
     var round = Round.last().orElseThrow(() -> new IllegalStateException("no round in %s, start one".formatted(LOG_FILE)));
     if (round.isDecided()) {
         throw new IllegalStateException("round %d is decided, start a new one".formatted(round.number()));
@@ -312,17 +316,29 @@ int check() throws IOException, InterruptedException {
     }
     var classes = build(round.file(AFTER));
     test(classes);
+    if (trial) {
+        return tried(round);
+    }
     forgetOtherChange(round, change);
-    measure(round);
+    measure(round, round.folder(), false);
     var comparison = run("./zdbCompare", joined(round.measurements(BEFORE)), joined(round.measurements(AFTER)));
     if (comparison.exitCode() > 1) {
-        throw new IllegalStateException(comparison.output());
+        throw new IllegalStateException("nothing is written into %s:\n%s".formatted(LOG_FILE, comparison.output()));
     }
     var profile = profile(round, AFTER, classes);
     round.result(comparison.output().lines().skip(1).collect(Collectors.joining("\n")), profile);
     IO.println(comparison.output() + "\n" + profile);
     Log.SYSTEM.out("the change is kept as %s, write the decision into %s".formatted(round.file("change.patch"), LOG_FILE));
     return comparison.exitCode();
+}
+
+/// A trial goes through the same steps in a folder of its own: neither the log nor the measurements of the round change.
+static int tried(Round round) throws IOException, InterruptedException {
+    var folder = round.file("trial");
+    remove(folder);
+    Files.createDirectories(folder);
+    measure(round, folder, true);
+    return compared("the start of the round", Round.measurements(folder, BEFORE), Round.measurements(folder, AFTER));
 }
 
 /// Another check of the same change adds measurements, a new change starts over.
@@ -339,9 +355,9 @@ static void forgetOtherChange(Round round, String change) throws IOException {
     Files.writeString(patch, change);
 }
 
-int release() throws IOException, InterruptedException {
+int release(boolean trial) throws IOException, InterruptedException {
     var anchor = anchor();
-    return release(download("latest/download/" + JAR, RELEASES.resolve(LAST + ".jar")), anchor);
+    return release(download("latest/download/" + JAR, RELEASES.resolve(LAST + ".jar")), anchor, trial);
 }
 
 /// The file is in git, so the anchor stays the same until someone decides otherwise. Its jar never changes, so it is fetched once.
@@ -378,7 +394,7 @@ static Path download(String released, Path jar) throws IOException, InterruptedE
 /// Measures zdb as it is in turn with two released jars, and keeps its metrics in the history.
 /// The last release shows a sudden loss, the anchor a slow one: many small losses that each pass as noise.
 /// The answer is the worse exit code of the two comparisons.
-int release(Path last, Path anchor) throws IOException, InterruptedException {
+int release(Path last, Path anchor, boolean trial) throws IOException, InterruptedException {
     requireBenchmarked(last);
     requireBenchmarked(anchor);
     var lastVersion = versionOf(last);
@@ -388,7 +404,7 @@ int release(Path last, Path anchor) throws IOException, InterruptedException {
     }
     var released = Files.readString(VERSION_FILE).strip();
     warnIfReleased(released);
-    var folder = RELEASES.resolve(released);
+    var folder = RELEASES.resolve(trial ? released + "-trial" : released);
     remove(folder);
     Files.createDirectories(folder);
     var classes = build(folder.resolve(NOW));
@@ -400,14 +416,14 @@ int release(Path last, Path anchor) throws IOException, InterruptedException {
         var taken = runs.computeIfAbsent(side, _ -> new ArrayList<>());
         Log.INFO.out("measure %s, %d of 2, leave the machine alone".formatted(side, taken.size() + 1));
         var file = folder.resolve("%s%d.tsv".formatted(side, taken.size() + 1));
-        Files.writeString(file, metrics(Path.of(BENCHMARK), versions.get(side)));
+        Files.writeString(file, metrics(Path.of(BENCHMARK), versions.get(side), trial));
         taken.add(file);
     }
-    var history = HISTORY.resolve(released + ".tsv");
-    Files.createDirectories(HISTORY);
-    Files.writeString(history, history(released, runs.get(NOW)));
     var exitCode = Math.max(compared("the last release, " + lastVersion, runs.get(LAST), runs.get(NOW)),
             compared("the anchor, " + anchorVersion, runs.get(ANCHOR), runs.get(NOW)));
+    var history = (exitCode == NO_RESULT ? folder : HISTORY).resolve(released + ".tsv");
+    Files.createDirectories(history.getParent());
+    Files.writeString(history, history(released, runs.get(NOW)));
     Log.SYSTEM.out("\nthe metrics of %s are kept as %s".formatted(released, history));
     return exitCode;
 }
@@ -448,14 +464,14 @@ static String history(String released, List<Path> runs) throws IOException, Inte
             # Environment: %s
             """.formatted(released, commit, ownChanges ? " with uncommitted changes" : "", LocalDate.now(), environment());
     var first = Files.readAllLines(runs.getFirst());
-    var second = Files.readAllLines(runs.getLast()).stream().skip(1);
+    var second = Files.readAllLines(runs.getLast()).stream().filter(line -> !line.startsWith("#")).skip(1);
     return remarks + Stream.concat(first.stream(), second).collect(Collectors.joining("\n", "", "\n"));
 }
 
 /// Shows how zdb as it is compares with an earlier version, and gives the exit code of `zdbCompare`.
 static int compared(String earlier, List<Path> before, List<Path> now) throws IOException, InterruptedException {
     var comparison = run("./zdbCompare", joined(before), joined(now));
-    if (comparison.exitCode() > 1) {
+    if (comparison.exitCode() > 1 && comparison.exitCode() != NO_RESULT) {
         throw new IllegalStateException(comparison.output());
     }
     Log.SYSTEM.out("\ncompared with " + earlier);
@@ -473,6 +489,8 @@ String usage() {
                    %1$s check                      Test the change, and measure it in turn with the start
                    %1$s release                    Test zdb as it is, and measure it in turn with the last release and the anchor
                    %1$s release <last> <anchor>    The same with two jars of your own choice
+              --trial   With check or release: measure once without warm-up, to try this script and not zdb.
+                        A trial proves nothing, so nothing of it gets into %4$s
               -help     Show this help
               -version  Show version
             The log is %2$s, everything else is in %3$s and %6$s. A second check of the same change adds measurements.
@@ -480,24 +498,25 @@ String usage() {
             It keeps the metrics as %4$s/<version>.tsv, with the version of %5$s.
             It commits nothing and takes no change back.
             Needs zunit on the PATH, and zdbBench, zdbCompare and zdbProfile in this folder.
-            Exit code: 0 nothing got worse, 1 something got worse, 2 it cannot go on
+            Exit code: 0 nothing got worse, 1 something got worse, 2 it cannot go on, 3 a trial, which proves nothing
             """.formatted(name, LOG_FILE, ROUNDS, HISTORY, VERSION_FILE, RELEASES, ANCHOR_FILE);
 }
 
 void main(String... args) throws Exception {
     IO.println(name + " " + version);
-    var arguments = List.of(args);
+    var trial = List.of(args).contains(TRIAL);
+    var arguments = Stream.of(args).filter(argument -> !argument.equals(TRIAL)).toList();
     try {
         if (arguments.isEmpty() || arguments.equals(List.of("-help"))) {
             IO.println(usage());
-        } else if (arguments.size() == 3 && arguments.getFirst().equals("start")) {
+        } else if (!trial && arguments.size() == 3 && arguments.getFirst().equals("start")) {
             start(arguments.get(1), arguments.get(2));
         } else if (arguments.equals(List.of("check"))) {
-            System.exit(check());
+            System.exit(check(trial));
         } else if (arguments.equals(List.of("release"))) {
-            System.exit(release());
+            System.exit(release(trial));
         } else if (arguments.size() == 3 && arguments.getFirst().equals("release")) {
-            System.exit(release(Path.of(arguments.get(1)), Path.of(arguments.get(2))));
+            System.exit(release(Path.of(arguments.get(1)), Path.of(arguments.get(2)), trial));
         } else if (!arguments.equals(List.of("-version"))) {
             throw new IllegalStateException(usage());
         }

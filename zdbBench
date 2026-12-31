@@ -6,7 +6,7 @@ import airhacks.zdb.recovery.boundary.Databases;
 import airhacks.zdb.recovery.control.RunningDatabase;
 
 String name = MethodHandles.lookup().lookupClass().getName();
-String version = "2026-12-30.3";
+String version = "2026-12-31.1";
 
 static final int ROWS = 2_000;
 static final int CONFIRMED_ROWS = 200;
@@ -18,13 +18,32 @@ static final List<Integer> TABLE_SIZES = List.of(1_000, 4_000, 16_000);
 static final int SIZED_OPERATIONS = 100;
 static final int FILL_ROWS = 1_000;
 static final int QUERY_ROWS = 500;
-static final int WARM_UPS = 2;
-static final int RUNS = 7;
-static final int HEAP_RUNS = 3;
 static final String TSV = "--tsv";
+static final String TRIAL = "--trial";
 static final String ONLY = "--only";
 static final String SECONDS = "--seconds";
 static final int DEFAULT_SECONDS = 10;
+
+/// How often everything is measured.
+record Effort(int warmUps, int runs, int heapRuns) {
+
+    static final Effort FULL = new Effort(2, 7, 3);
+    static final Effort SHORT = new Effort(0, 1, 1);
+
+    /// Judged by the numbers and not by the option, so a script that someone shortened by hand admits it too.
+    boolean isTrial() {
+        return this.warmUps < 2 || this.runs < 5 || this.heapRuns < 2;
+    }
+
+    int allRuns() {
+        return this.warmUps + this.runs;
+    }
+
+    /// `zdbCompare` compares only measurements with the same remark, and takes none with the word trial for a result.
+    String remark() {
+        return "# Measured: %s%d runs after %d warm-ups, %d heap runs".formatted(isTrial() ? "trial, " : "", this.runs, this.warmUps, this.heapRuns);
+    }
+}
 
 /// Copied from zcl, https://github.com/AdamBien/zcl — zero-dependency colour logger by Adam Bien, trimmed to the levels this script uses.
 enum Log {
@@ -420,22 +439,22 @@ static Measured across(List<List<Double>> runs, int benchmark) {
 }
 
 /// The runs in memory and on storage take turns, so a slow phase of the machine meets both.
-static List<Result> results() throws SQLException, IOException {
+static List<Result> results(Effort effort) throws SQLException, IOException {
     var memory = new ArrayList<List<Double>>();
     var persistent = new ArrayList<List<Double>>();
     var stored = new ArrayList<Long>();
-    for (var run = 0; run < WARM_UPS + RUNS; run++) {
+    for (var run = 0; run < effort.allRuns(); run++) {
         stored.clear();
         memory.add(rates(BENCHMARKS));
         System.gc();
         persistent.add(persistent(stored));
     }
-    memory.subList(0, WARM_UPS).clear();
-    persistent.subList(0, WARM_UPS).clear();
+    memory.subList(0, effort.warmUps()).clear();
+    persistent.subList(0, effort.warmUps()).clear();
     var heapOpen = new ArrayList<List<Double>>();
     var heapConfirmed = new ArrayList<List<Double>>();
     heap(new ArrayList<>()); // the baseline of the first run still holds what the runs before left behind
-    for (var run = 0; run < HEAP_RUNS; run++) {
+    for (var run = 0; run < effort.heapRuns(); run++) {
         var open = new ArrayList<Double>();
         heapConfirmed.add(heap(open));
         heapOpen.add(open);
@@ -447,12 +466,12 @@ static List<Result> results() throws SQLException, IOException {
 }
 
 /// The table sizes take turns within a run, so a slow phase of the machine meets all of them.
-static List<Sized> sizedResults() throws SQLException {
+static List<Sized> sizedResults(Effort effort) throws SQLException {
     var runs = new LinkedHashMap<Integer, List<List<Double>>>();
-    for (var run = 0; run < WARM_UPS + RUNS; run++) {
+    for (var run = 0; run < effort.allRuns(); run++) {
         for (var size : TABLE_SIZES) {
             var rates = rates(sized(size));
-            if (run >= WARM_UPS) {
+            if (run >= effort.warmUps()) {
                 runs.computeIfAbsent(size, _ -> new ArrayList<>()).add(rates);
             }
         }
@@ -481,12 +500,12 @@ record Answered(String label, Measured rate) {
     }
 }
 
-static List<Answered> answeredResults() throws SQLException {
+static List<Answered> answeredResults(Effort effort) throws SQLException {
     var runs = new ArrayList<List<Double>>();
-    for (var run = 0; run < WARM_UPS + RUNS; run++) {
+    for (var run = 0; run < effort.allRuns(); run++) {
         runs.add(rates(QUERIES));
     }
-    runs.subList(0, WARM_UPS).clear();
+    runs.subList(0, effort.warmUps()).clear();
     return IntStream.range(0, QUERIES.size())
             .mapToObj(index -> new Answered(QUERIES.get(index).label(), across(runs, index)))
             .toList();
@@ -528,35 +547,39 @@ static void repeat(String label, Benchmark benchmark, Duration duration) throws 
             benchmark.operations() * spent.size() / working, spent.size(), 100 * working / ((System.nanoTime() - start) / 1e9)));
 }
 
-static void printTsv() throws SQLException, IOException {
-    var results = results();
-    var answered = answeredResults();
-    var sized = sizedResults();
+static void printTsv(Effort effort) throws SQLException, IOException {
+    var results = results(effort);
+    var answered = answeredResults(effort);
+    var sized = sizedResults(effort);
+    IO.println(effort.remark());
     IO.println(Result.TSV_HEADER);
     results.stream().flatMap(Result::tsv).forEach(IO::println);
     answered.stream().map(Answered::tsv).forEach(IO::println);
     sized.stream().flatMap(Sized::tsv).forEach(IO::println);
 }
 
-static void printTables() throws SQLException, IOException {
-    var results = results();
+static void printTables(Effort effort) throws SQLException, IOException {
+    var results = results(effort);
     Log.system(Result.HEADER);
     results.stream().map(Result::line).forEach(Log::info);
     Log.warning("%d runs after %d warm-ups; spread = distance between the quartiles; stored = size of the persistent storage after the step"
-            .formatted(RUNS, WARM_UPS));
+            .formatted(effort.runs(), effort.warmUps()));
     Log.warning("heap = in use after GC beyond an empty database, in memory, %d runs; open = before the commit of the unit of work"
-            .formatted(HEAP_RUNS));
-    var answered = answeredResults();
+            .formatted(effort.heapRuns()));
+    var answered = answeredResults(effort);
     IO.println("");
     Log.system(Answered.header());
     answered.stream().map(Answered::line).forEach(Log::info);
     Log.warning("questions on a table of %d rows".formatted(QUERY_ROWS));
-    var sized = sizedResults();
+    var sized = sizedResults(effort);
     IO.println("");
     Log.system(Sized.header());
     sized.stream().map(Sized::line).forEach(Log::info);
     Log.warning("each statement confirmed; slowdown = from the smallest table to the largest, which has %d times the rows"
             .formatted(TABLE_SIZES.getLast() / TABLE_SIZES.getFirst()));
+    if (effort.isTrial()) {
+        Log.warning("a trial: these numbers prove nothing");
+    }
 }
 
 String usage() {
@@ -564,6 +587,7 @@ String usage() {
             Usage: %1$s [options]
               without options              Measure everything and print tables
               --tsv                        Measure everything and print one tab-separated line per metric, for zdbCompare
+              --trial                      Measure everything once without warm-up, with or without --tsv: to try a script, not zdb
               --only <name> [--seconds n]  Repeat one benchmark for n seconds, %2$d by default, to record it with JFR
               -help                        Show this help
               -version                     Show version
@@ -597,14 +621,19 @@ void wrongUsage() {
 }
 
 void main(String... args) throws Exception {
-    var arguments = List.of(args);
+    var trial = List.of(args).contains(TRIAL);
+    var effort = trial ? Effort.SHORT : Effort.FULL;
+    var arguments = Stream.of(args).filter(argument -> !argument.equals(TRIAL)).toList();
     if (arguments.equals(List.of(TSV))) {
-        printTsv();
+        printTsv(effort);
         return;
+    }
+    if (trial && !arguments.isEmpty()) {
+        wrongUsage();
     }
     IO.println(name + " " + version);
     switch (arguments.isEmpty() ? "" : arguments.getFirst()) {
-        case "" -> printTables();
+        case "" -> printTables(effort);
         case ONLY -> only(arguments.subList(1, arguments.size()));
         case "-help" -> IO.println(usage());
         case "-version" -> {
