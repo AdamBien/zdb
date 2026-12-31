@@ -1,16 +1,20 @@
 #!/usr/bin/env -S java --source 25
+import module java.net.http;
 
 String name = MethodHandles.lookup().lookupClass().getName();
-String version = "2026-12-31.2";
+String version = "2026-12-31.3";
 
 static final Path HISTORY = Path.of("benchmarks");
 static final Path LOG_FILE = HISTORY.resolve("rounds.md");
+static final Path ANCHOR_FILE = HISTORY.resolve("anchor.txt");
 static final Path ROUNDS = Path.of("target", "rounds");
 static final Path RELEASES = Path.of("target", "releases");
 static final Path VERSION_FILE = Path.of("version.txt");
 static final Path SOURCES = Path.of("src", "main", "java");
 static final Path RESOURCES = Path.of("src", "main", "resources");
 static final String BENCHMARK = "zdbBench";
+static final String RELEASED = "https://github.com/AdamBien/zdb/releases/";
+static final String JAR = "zdb.jar";
 static final String OPEN = "open";
 static final String BEFORE = "before";
 static final String AFTER = "after";
@@ -335,6 +339,42 @@ static void forgetOtherChange(Round round, String change) throws IOException {
     Files.writeString(patch, change);
 }
 
+int release() throws IOException, InterruptedException {
+    var anchor = anchor();
+    return release(download("latest/download/" + JAR, RELEASES.resolve(LAST + ".jar")), anchor);
+}
+
+/// The file is in git, so the anchor stays the same until someone decides otherwise. Its jar never changes, so it is fetched once.
+static Path anchor() throws IOException, InterruptedException {
+    var tag = Files.exists(ANCHOR_FILE) ? Files.readString(ANCHOR_FILE).strip() : "";
+    if (!tag.matches("v[0-9.]+")) {
+        throw new IllegalStateException("%s has to hold the tag of the release to compare with, such as v2026.12.29.02.13".formatted(ANCHOR_FILE));
+    }
+    var jar = RELEASES.resolve(tag + ".jar");
+    return Files.exists(jar) ? jar : download("download/%s/%s".formatted(tag, JAR), jar);
+}
+
+/// Fetches into a file beside the jar and moves it when it is complete, so a broken connection leaves no partial jar.
+static Path download(String released, Path jar) throws IOException, InterruptedException {
+    var address = URI.create(RELEASED + released);
+    Log.INFO.out("download " + address);
+    Files.createDirectories(jar.getParent());
+    var part = jar.resolveSibling(jar.getFileName() + ".part");
+    Files.deleteIfExists(part);
+    try (var client = HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NORMAL).connectTimeout(Duration.ofSeconds(10)).build()) {
+        var request = HttpRequest.newBuilder(address).timeout(Duration.ofMinutes(1)).build();
+        var status = client.send(request, HttpResponse.BodyHandlers.ofFile(part)).statusCode();
+        if (status != 200) {
+            throw new IllegalStateException("cannot download %s: status %d".formatted(address, status));
+        }
+        return Files.move(part, jar, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+    } catch (IOException failure) {
+        throw new IllegalStateException("cannot download %s: %s".formatted(address, failure));
+    } finally {
+        Files.deleteIfExists(part);
+    }
+}
+
 /// Measures zdb as it is in turn with two released jars, and keeps its metrics in the history.
 /// The last release shows a sudden loss, the anchor a slow one: many small losses that each pass as noise.
 /// The answer is the worse exit code of the two comparisons.
@@ -431,16 +471,17 @@ String usage() {
     return """
             Usage: %1$s start <title> <workload>   Test and profile zdb as it is, and open a round
                    %1$s check                      Test the change, and measure it in turn with the start
-                   %1$s release <last> <anchor>    Test zdb as it is, and measure it in turn with two released jars
+                   %1$s release                    Test zdb as it is, and measure it in turn with the last release and the anchor
+                   %1$s release <last> <anchor>    The same with two jars of your own choice
               -help     Show this help
               -version  Show version
             The log is %2$s, everything else is in %3$s and %6$s. A second check of the same change adds measurements.
-            `release` needs no round: <last> is the jar of the last release, <anchor> that of an older one that stays the same.
+            `release` needs no round. It downloads the last release, and the anchor, an older release that %7$s names.
             It keeps the metrics as %4$s/<version>.tsv, with the version of %5$s.
             It commits nothing and takes no change back.
             Needs zunit on the PATH, and zdbBench, zdbCompare and zdbProfile in this folder.
             Exit code: 0 nothing got worse, 1 something got worse, 2 it cannot go on
-            """.formatted(name, LOG_FILE, ROUNDS, HISTORY, VERSION_FILE, RELEASES);
+            """.formatted(name, LOG_FILE, ROUNDS, HISTORY, VERSION_FILE, RELEASES, ANCHOR_FILE);
 }
 
 void main(String... args) throws Exception {
@@ -453,6 +494,8 @@ void main(String... args) throws Exception {
             start(arguments.get(1), arguments.get(2));
         } else if (arguments.equals(List.of("check"))) {
             System.exit(check());
+        } else if (arguments.equals(List.of("release"))) {
+            System.exit(release());
         } else if (arguments.size() == 3 && arguments.getFirst().equals("release")) {
             System.exit(release(Path.of(arguments.get(1)), Path.of(arguments.get(2))));
         } else if (!arguments.equals(List.of("-version"))) {

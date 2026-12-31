@@ -319,14 +319,13 @@ It also reads the recording of an application, such as the `app.jfr` from [Obser
 
 ### Before a release
 
-`zdbRound release` compares zdb as it is with two released jars, and needs no round:
+`zdbRound release` compares zdb as it is with the last release and with the anchor, and needs no round:
 
 ```
-curl -fLo target/last.jar https://github.com/AdamBien/zdb/releases/download/v2026.12.30.02.14/zdb.jar
-curl -fLo target/anchor.jar https://github.com/AdamBien/zdb/releases/download/v2026.12.29.02.13/zdb.jar
-./zdbRound release target/last.jar target/anchor.jar
+./zdbRound release
 ```
 
+- It downloads both jars from the [GitHub releases](https://github.com/AdamBien/zdb/releases) into `target/releases`. `benchmarks/anchor.txt` names the anchor by its tag. To compare with other jars, name them: `./zdbRound release last.jar anchor.jar`.
 - The last release shows a sudden loss. The anchor is an older release that stays the same from one comparison to the next, so it shows many small losses that each pass as noise.
 - It takes about five minutes, because it runs all tests and then measures each of the three versions twice, in turn.
 - It keeps the metrics as `benchmarks/<version>.tsv`, so set the version in `version.txt` first. `zdbCompare` reads these files too: sizes compare well between them, speeds only when they come from the same machine and JDK.
