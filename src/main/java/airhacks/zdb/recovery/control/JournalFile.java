@@ -111,16 +111,45 @@ public class JournalFile {
         return Reason.DAMAGED_DATA.of(this.file, cause);
     }
 
-    /// Adds one entry and returns the bytes written, only after host storage holds them.
+    /// Adds one entry and returns the bytes written, only after host storage holds them. A failure leaves no part of the entry.
     long append(Entry entry) throws IOException {
+        var intactLength = Files.size(this.file);
+        var bytes = framed(entry);
         try (var channel = FileChannel.open(this.file, StandardOpenOption.WRITE, StandardOpenOption.APPEND)) {
-            var written = channel.write(ByteBuffer.wrap(framed(entry)));
-            channel.force(true);
-            return written;
+            store(channel, bytes);
+            return bytes.length;
+        } catch (IOException failure) {
+            cutTo(intactLength, failure);
+            throw failure;
         }
     }
 
-    /// Replaces the file by one that holds exactly these entries. A crash leaves the earlier file or the new one, never a mix.
+    /// A single write may take only a part of the bytes, as on storage that is nearly full.
+    static void store(FileChannel channel, byte[] bytes) throws IOException {
+        var remaining = ByteBuffer.wrap(bytes);
+        while (remaining.hasRemaining()) {
+            channel.write(remaining);
+        }
+        channel.force(true);
+    }
+
+    /// Later entries behind a partial one would be lost. An interrupt closes the channel of the entry and would close this one too,
+    /// so it waits until the file is cut.
+    void cutTo(long intactLength, IOException cause) {
+        var interrupted = Thread.interrupted();
+        try (var channel = FileChannel.open(this.file, StandardOpenOption.WRITE)) {
+            channel.truncate(intactLength);
+            channel.force(true);
+        } catch (IOException failure) {
+            cause.addSuppressed(failure);
+        } finally {
+            if (interrupted) {
+                Thread.currentThread().interrupt();
+            }
+        }
+    }
+
+    /// Replaces the file by one that holds exactly these entries. A crash or a failure leaves the earlier file or the new one, never a mix.
     void write(List<Entry> entries) throws IOException {
         var unfinished = this.file.resolveSibling(NAME + UNFINISHED);
         var bytes = new ByteArrayOutputStream();
@@ -131,8 +160,10 @@ public class JournalFile {
         }
         try (var channel = FileChannel.open(unfinished, StandardOpenOption.CREATE, StandardOpenOption.WRITE,
                 StandardOpenOption.TRUNCATE_EXISTING)) {
-            channel.write(ByteBuffer.wrap(bytes.toByteArray()));
-            channel.force(true);
+            store(channel, bytes.toByteArray());
+        } catch (IOException failure) {
+            Files.deleteIfExists(unfinished);
+            throw failure;
         }
         Files.move(unfinished, this.file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
     }

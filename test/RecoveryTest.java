@@ -32,6 +32,11 @@ static final String NO_TABLE = "42X05";
 static final String NO_CONNECTION = "08003";
 static final String DAMAGED = "ZDB01";
 static final String LOG = "zdb.log";
+static final String STORAGE_FAILED = "XSLA4";
+static final String LARGE = "CREATE TABLE LARGE (ID INT, V VARCHAR(30000))";
+static final String LARGE_COUNT = "SELECT COUNT(*) FROM LARGE";
+/// The largest file of an application with little storage, in the blocks of `ulimit`: 200 or 400 kB, as the shell counts.
+static final int STORAGE_LIMIT = 400;
 
 /// One session of the application on a running database.
 record Client(Session session, TransactionStatements transactions, SchemaStatements schema, RowStatements rows,
@@ -166,6 +171,20 @@ record World(Rn req, Databases databases, Path folder) {
         }
     }
 
+    /// What a second application says that runs the statements with little storage and then crashes: each rejection, then "ready".
+    List<String> withLittleStorage(List<String> statements) {
+        var command = new ArrayList<>(List.of("sh", "-c", "ulimit -f %d; exec \"$@\"".formatted(STORAGE_LIMIT), "sh",
+                ProcessHandle.current().info().command().orElse("java"), "-ea", "--source", "25",
+                "--class-path", System.getProperty("java.class.path"), "test/OtherApplication.java", place().toString()));
+        command.addAll(statements);
+        command.add("HALT");
+        try {
+            return new ProcessBuilder(command).redirectErrorStream(true).start().inputReader().lines().toList();
+        } catch (IOException failure) {
+            throw new UncheckedIOException(failure);
+        }
+    }
+
     void crashed(String... statements) {
         var command = new ArrayList<>(List.of(statements));
         command.add("HALT");
@@ -223,6 +242,26 @@ static void write(Path file, byte[] bytes) {
     } catch (IOException failure) {
         throw new UncheckedIOException(failure);
     }
+}
+
+static String largeRow(int id) {
+    return "INSERT INTO LARGE VALUES (%d, '%s')".formatted(id, "x".repeat(30_000));
+}
+
+static List<String> largeRows(int rows) {
+    return IntStream.rangeClosed(1, rows).mapToObj(id -> largeRow(id)).toList();
+}
+
+/// Confirms large rows until the storage is full. Every rejection has to name the storage.
+/// Returns the number of the confirmed rows.
+static long fillStorage(World w) {
+    var rows = largeRows(8);
+    var said = w.withLittleStorage(Stream.concat(Stream.of(LARGE), rows.stream()).toList());
+    var rejected = said.stream().filter(STORAGE_FAILED::equals).count();
+    w.check("last word of the application", "ready", said.getLast());
+    w.check("any other word", rejected + 1, (long) said.size());
+    w.check("full storage", true, rejected > 0);
+    return rows.size() - rejected;
 }
 
 /// Host storage fails for the journal: a folder takes the place of the file. Returns the bytes to repair it with.
@@ -389,6 +428,17 @@ static List<Case> cases() {
             List.of(OFF, THIRD).forEach(sql -> w.check(sql, OK, client.run(sql)));
             breakStorage(w);
             w.check("confirmation", "XSLA4", client.run("COMMIT"));
+        }),
+        new Case(R3_2, w -> {
+            var confirmed = fillStorage(w);
+            w.check("confirmed rows after the crash", "[[%d]]".formatted(confirmed), w.afterStart(LARGE_COUNT));
+        }),
+        new Case(R3_5, w -> {
+            var statements = new ArrayList<>(List.of(T, LARGE));
+            statements.addAll(largeRows(8));
+            statements.add(T_ROWS);
+            w.check("full storage", true, w.withLittleStorage(statements).contains(STORAGE_FAILED));
+            w.check("small rows confirmed after the rejection", TWO_ROWS, w.afterStart(ALL));
         }),
         new Case(R3_4, w -> {
             var running = w.filled();
@@ -591,6 +641,17 @@ static List<Case> cases() {
             w.check("damage", "The stored data at %s is damaged: the entry at byte 8 fails its checksum.".formatted(w.log()),
                     message(w::start));
             w.check("missing name", "A database without storage needs a name.", message(() -> w.databases().startDatabase("")));
+        }),
+        new Case(R7_9, w -> {
+            var running = w.filled();
+            var client = Client.of(running);
+            w.check("large table", OK, client.run(LARGE));
+            largeRows(20).forEach(sql -> w.check("large row", OK, client.run(sql)));
+            w.stop(running);
+            var before = w.fingerprint(w.place());
+            w.check("start with too little storage", List.of("XBM0H"), w.withLittleStorage(List.of()));
+            w.check("place after the rejected start", before, w.fingerprint(w.place()));
+            w.check("rows after the next start", "[[20]]", w.afterStart(LARGE_COUNT));
         }),
         new Case(R7_9, w -> {
             w.stop(w.filled());
