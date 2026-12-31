@@ -3,6 +3,7 @@ package airhacks.zdb.rows.control;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.stream.Collectors;
 import airhacks.zdb.rows.entity.Row;
 import airhacks.zdb.schema.entity.Column;
@@ -20,8 +21,12 @@ public class StoredRows {
 
     /// The rows as a unit of work sees them: its own unfinished changes, and of other units of work only the confirmed ones.
     public List<Row> of(Table table, UnitOfWork viewer) {
-        var visible = this.writer == viewer ? this.current : this.confirmed;
-        return visible.getOrDefault(table.id(), List.of());
+        return seenBy(viewer).getOrDefault(table.id(), List.of());
+    }
+
+    /// The rows of every table as a unit of work sees them now, by table id. Later changes do not show in them.
+    public Map<String, List<Row>> seenBy(UnitOfWork viewer) {
+        return this.writer == viewer ? this.current : this.confirmed;
     }
 
     /// Keeps the new rows of the tables, by table id, in the unit of work.
@@ -45,6 +50,18 @@ public class StoredRows {
     void publish() {
         this.confirmed = this.current;
         this.writer = null;
+    }
+
+    /// Drops the rows and the automatic numbers of every table that is not among the given ones.
+    public synchronized void keepOnly(Set<String> tableIds) {
+        this.current = only(tableIds, this.current);
+        this.confirmed = only(tableIds, this.confirmed);
+        this.lastNumbers.keySet().removeIf(column -> !tableIds.contains(column.substring(0, column.indexOf('.'))));
+    }
+
+    static Map<String, List<Row>> only(Set<String> tableIds, Map<String, List<Row>> rows) {
+        return rows.entrySet().stream().filter(table -> tableIds.contains(table.getKey()))
+                .collect(Collectors.toUnmodifiableMap(Map.Entry::getKey, Map.Entry::getValue));
     }
 
     /// The rows of every table that the unit of work changed and has not finished, by table id.

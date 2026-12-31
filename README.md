@@ -290,7 +290,7 @@ It also reads the recording of an application, such as the `app.jfr` from [Obser
 ./zdbRound start "Row key" "insert, each confirmed"
 ```
 
-1. `start` tests and profiles zdb as it is, and adds an entry to `rounds.md`.
+1. `start` tests and profiles zdb as it is, and adds an entry to `benchmarks/rounds.md`.
 2. Replace `open` behind `Expectation:` in that entry, then change the code.
 3. `./zdbRound check` tests the change, measures it in turn with the zdb of the start, and adds the comparison and a new profile to the entry.
 4. Replace `open` behind `Decision:` with kept or discarded, and why.

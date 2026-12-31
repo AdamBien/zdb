@@ -11,6 +11,7 @@ import airhacks.zdb.transactions.entity.UnitOfWork;
 public class OpenCursors {
 
     Map<String, Cursor> cursors = new HashMap<>();
+    UnitOfWork unit;
 
     public void requireFree(String name) {
         if (this.cursors.containsKey(name)) {
@@ -21,7 +22,21 @@ public class OpenCursors {
     public void open(UnitOfWork unit, Cursor cursor) {
         requireFree(cursor.name());
         this.cursors.put(cursor.name(), cursor);
-        unit.onEnd(() -> this.cursors.remove(cursor.name(), cursor));
+        endWith(unit);
+    }
+
+    /// Registers once per unit of work and names no cursor, so a closed cursor leaves the memory at once.
+    void endWith(UnitOfWork unit) {
+        if (this.unit == unit) {
+            return;
+        }
+        this.unit = unit;
+        unit.onEnd(this::endAll);
+    }
+
+    void endAll() {
+        this.cursors.clear();
+        this.unit = null;
     }
 
     public Cursor open(String name) {

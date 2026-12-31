@@ -50,15 +50,16 @@ public class Answering {
     }
 
     Definitions definitions;
-    StoredRows storedRows;
+    Map<String, List<Row>> storedRows;
     UnitOfWork unit;
     Calculation calculation;
     Marked marked;
     String currentSchema = Definitions.DEFAULT_SCHEMA;
 
+    /// Takes the rows before the definitions: a table removed meanwhile is then either complete or unknown, never empty.
     Answering(Definitions definitions, StoredRows storedRows, UnitOfWork unit, List<Object> parameters) {
+        this.storedRows = storedRows.seenBy(unit);
         this.definitions = definitions.seenBy(unit);
-        this.storedRows = storedRows;
         this.unit = unit;
         this.calculation = new Calculation(this, parameters);
     }
@@ -558,7 +559,7 @@ public class Answering {
         if (Definitions.BUILT_IN_SCHEMA.equals(schemaName(actual))) {
             return BuiltInTables.rows(this.definitions, table.name());
         }
-        var rows = this.storedRows.of(table, this.unit).stream().map(Row::values).toList();
+        var rows = this.storedRows.getOrDefault(table.id(), List.of()).stream().map(Row::values).toList();
         return hintedColumns(named, table).map(columns -> throughIndex(rows, table, columns)).orElse(rows);
     }
 

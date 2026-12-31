@@ -6,6 +6,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
+import java.util.function.Consumer;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import airhacks.zdb.schema.control.Rejection.Reason;
@@ -33,6 +35,7 @@ public class Definitions {
     volatile Map<String, Schema> confirmed;
     volatile UnitOfWork writer;
     volatile ExistingRows existingRows = (_, _, _, _) -> {};
+    volatile Consumer<Set<String>> confirmedTableIds = _ -> {};
 
     public Definitions() {
         var builtIn = new Schema(BUILT_IN_SCHEMA);
@@ -74,9 +77,16 @@ public class Definitions {
         unit.onUndo(() -> this.schemas = earlier);
     }
 
+    /// The rows of a removed table go after its definition, so whoever still finds the table also finds its rows.
     void publish() {
         this.confirmed = snapshot();
         this.writer = null;
+        this.confirmedTableIds.accept(allTables().map(Table::id).collect(Collectors.toSet()));
+    }
+
+    /// `schema` may not call `rows`, so `rows` hands in what keeps the rows of the confirmed tables only.
+    public void keepRowsWith(Consumer<Set<String>> confirmedTableIds) {
+        this.confirmedTableIds = confirmedTableIds;
     }
 
     /// The definitions as a unit of work sees them: its own unfinished changes, and of other units of work only the confirmed ones.

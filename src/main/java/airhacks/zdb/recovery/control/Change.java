@@ -71,6 +71,7 @@ public record Change(Optional<Defined> defined, Map<String, List<Row>> rows, Map
     void restoreInto(Definitions definitions, StoredRows storedRows) {
         this.defined.ifPresent(defined -> definitions.restore(defined.schemas(), defined.generatedNames()));
         storedRows.restore(this.rows, this.numbers);
+        storedRows.keepOnly(this.defined.map(Defined::tableIds).orElse(Set.of()));
     }
 
     byte[] encoded() throws IOException {

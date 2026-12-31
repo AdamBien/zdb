@@ -1,9 +1,9 @@
 #!/usr/bin/env -S java --source 25
 
 String name = MethodHandles.lookup().lookupClass().getName();
-String version = "2026-12-30.1";
+String version = "2026-12-31.1";
 
-static final Path LOG_FILE = Path.of("rounds.md");
+static final Path LOG_FILE = Path.of("benchmarks", "rounds.md");
 static final Path ROUNDS = Path.of("target", "rounds");
 static final Path SOURCES = Path.of("src", "main", "java");
 static final Path RESOURCES = Path.of("src", "main", "resources");
@@ -109,6 +109,7 @@ record Round(int number, String title, String workload, String expectation, Stri
                 Each round is one change of zdb for speed or memory, measured before and after with `zdbRound`.
                 Write the expectation before the change, and the decision, kept or discarded and why, after the check.
                 """;
+        Files.createDirectories(LOG_FILE.getParent());
         Files.writeString(LOG_FILE, head + """
 
                 ## %02d %s
