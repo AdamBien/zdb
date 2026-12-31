@@ -315,7 +315,22 @@ It also reads the recording of an application, such as the `app.jfr` from [Obser
 - Leave the machine alone during `check`: other load distorts the measurements.
 - [`zdbCompare`](zdbCompare) decides what counts as worse. `check` exits with 0 when nothing got worse, 1 when something did, and 2 when the round cannot go on.
 - Another `check` of the same change adds measurements, a different change starts over.
-- `zdbRound` neither commits nor reverts the change. It keeps it as `change.patch`, with the measurements and recordings, in `target/rounds`; a round cannot go on when that folder is deleted.
+- `check` neither commits nor reverts the change. It keeps it as `change.patch`, with the measurements and recordings, in `target/rounds`; a round cannot go on when that folder is deleted.
+
+### Before a release
+
+`zdbRound release` compares zdb as it is with two released jars, and needs no round:
+
+```
+curl -fLo target/last.jar https://github.com/AdamBien/zdb/releases/download/v2026.12.30.02.14/zdb.jar
+curl -fLo target/anchor.jar https://github.com/AdamBien/zdb/releases/download/v2026.12.29.02.13/zdb.jar
+./zdbRound release target/last.jar target/anchor.jar
+```
+
+- The last release shows a sudden loss. The anchor is an older release that stays the same from one comparison to the next, so it shows many small losses that each pass as noise.
+- It takes about five minutes, because it runs all tests and then measures each of the three versions twice, in turn.
+- It keeps the metrics as `benchmarks/<version>.tsv`, so set the version in `version.txt` first. `zdbCompare` reads these files too: sizes compare well between them, speeds only when they come from the same machine and JDK.
+- It exits with 0 when nothing got worse, 1 when something did, and 2 when it cannot go on.
 
 ---
 

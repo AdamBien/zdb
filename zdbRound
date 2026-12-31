@@ -1,16 +1,22 @@
 #!/usr/bin/env -S java --source 25
 
 String name = MethodHandles.lookup().lookupClass().getName();
-String version = "2026-12-31.1";
+String version = "2026-12-31.2";
 
-static final Path LOG_FILE = Path.of("benchmarks", "rounds.md");
+static final Path HISTORY = Path.of("benchmarks");
+static final Path LOG_FILE = HISTORY.resolve("rounds.md");
 static final Path ROUNDS = Path.of("target", "rounds");
+static final Path RELEASES = Path.of("target", "releases");
+static final Path VERSION_FILE = Path.of("version.txt");
 static final Path SOURCES = Path.of("src", "main", "java");
 static final Path RESOURCES = Path.of("src", "main", "resources");
 static final String BENCHMARK = "zdbBench";
 static final String OPEN = "open";
 static final String BEFORE = "before";
 static final String AFTER = "after";
+static final String LAST = "last";
+static final String ANCHOR = "anchor";
+static final String NOW = "now";
 /// With one measurement for each side, a rate can seem better or worse by chance.
 static final int PAIRS = 2;
 
@@ -216,9 +222,11 @@ static void measure(Round round) throws IOException, InterruptedException {
 
 /// Both sides use the benchmark as it was at the start, so a change of the benchmark never looks like a change of zdb.
 static void measure(Round round, String side, int number) throws IOException, InterruptedException {
-    var metrics = run("java", "--source", "25", "-cp", round.file(side).toString(), round.file(BENCHMARK).toString(), "--tsv")
-            .orStop("the benchmark failed");
-    Files.writeString(round.file("%s%d.tsv".formatted(side, number)), metrics);
+    Files.writeString(round.file("%s%d.tsv".formatted(side, number)), metrics(round.file(BENCHMARK), round.file(side)));
+}
+
+static String metrics(Path benchmark, Path zdb) throws IOException, InterruptedException {
+    return run("java", "--source", "25", "-cp", zdb.toString(), benchmark.toString(), "--tsv").orStop("the benchmark failed");
 }
 
 /// The table of the profile without what surrounds it. This depends on the output of `zdbProfile`: its first line is the version,
@@ -327,6 +335,94 @@ static void forgetOtherChange(Round round, String change) throws IOException {
     Files.writeString(patch, change);
 }
 
+/// Measures zdb as it is in turn with two released jars, and keeps its metrics in the history.
+/// The last release shows a sudden loss, the anchor a slow one: many small losses that each pass as noise.
+/// The answer is the worse exit code of the two comparisons.
+int release(Path last, Path anchor) throws IOException, InterruptedException {
+    requireBenchmarked(last);
+    requireBenchmarked(anchor);
+    var lastVersion = versionOf(last);
+    var anchorVersion = versionOf(anchor);
+    if (lastVersion.compareTo(anchorVersion) < 0) {
+        throw new IllegalStateException("the last release %s is older than the anchor %s, swap them".formatted(lastVersion, anchorVersion));
+    }
+    var released = Files.readString(VERSION_FILE).strip();
+    warnIfReleased(released);
+    var folder = RELEASES.resolve(released);
+    remove(folder);
+    Files.createDirectories(folder);
+    var classes = build(folder.resolve(NOW));
+    test(classes);
+    var versions = Map.of(LAST, last, ANCHOR, anchor, NOW, classes);
+    var runs = new HashMap<String, List<Path>>();
+    // Each version runs once in both halves, so a machine that gets slower meanwhile slows down all of them alike.
+    for (var side : List.of(LAST, ANCHOR, NOW, NOW, ANCHOR, LAST)) {
+        var taken = runs.computeIfAbsent(side, _ -> new ArrayList<>());
+        Log.INFO.out("measure %s, %d of 2, leave the machine alone".formatted(side, taken.size() + 1));
+        var file = folder.resolve("%s%d.tsv".formatted(side, taken.size() + 1));
+        Files.writeString(file, metrics(Path.of(BENCHMARK), versions.get(side)));
+        taken.add(file);
+    }
+    var history = HISTORY.resolve(released + ".tsv");
+    Files.createDirectories(HISTORY);
+    Files.writeString(history, history(released, runs.get(NOW)));
+    var exitCode = Math.max(compared("the last release, " + lastVersion, runs.get(LAST), runs.get(NOW)),
+            compared("the anchor, " + anchorVersion, runs.get(ANCHOR), runs.get(NOW)));
+    Log.SYSTEM.out("\nthe metrics of %s are kept as %s".formatted(released, history));
+    return exitCode;
+}
+
+static void requireBenchmarked(Path jar) throws IOException, InterruptedException {
+    if (!Files.isRegularFile(jar)) {
+        throw new IllegalStateException("no jar at " + jar);
+    }
+    run("java", "--source", "25", "-cp", jar.toString(), BENCHMARK, "-help").orStop("%s does not run with %s".formatted(BENCHMARK, jar));
+}
+
+/// The version that `zb` puts into the jar, since every released jar has the same name.
+static String versionOf(Path jar) throws IOException {
+    try (var content = FileSystems.newFileSystem(jar)) {
+        return Files.readString(content.getPath(VERSION_FILE.toString())).strip();
+    } catch (NoSuchFileException _) {
+        throw new IllegalStateException("%s holds no %s, so it is no release of zdb".formatted(jar, VERSION_FILE));
+    }
+}
+
+/// The metrics are kept under the version, so an earlier version there gives them the wrong name.
+static void warnIfReleased(String released) throws IOException, InterruptedException {
+    var tags = run("git", "tag", "--list", "v" + released + ".*").orStop("git cannot list the releases").lines().toList();
+    if (!tags.isEmpty()) {
+        Log.WARNING.out("%s names %s, which is released already as %s".formatted(VERSION_FILE, released, tags.getLast()));
+    }
+}
+
+/// Both runs in one file that `zdbCompare` reads like the output of one run, below what makes speeds comparable at all.
+static String history(String released, List<Path> runs) throws IOException, InterruptedException {
+    var commit = run("git", "rev-parse", "--short", "HEAD").orStop("git cannot name the commit").strip();
+    var changed = run("git", "status", "--porcelain", "--", SOURCES.toString(), RESOURCES.toString()).orStop("git cannot read the sources");
+    var ownChanges = changed.lines().anyMatch(line -> !line.endsWith(".DS_Store"));
+    var remarks = """
+            # Version: %s
+            # Commit: %s%s
+            # Date: %s
+            # Environment: %s
+            """.formatted(released, commit, ownChanges ? " with uncommitted changes" : "", LocalDate.now(), environment());
+    var first = Files.readAllLines(runs.getFirst());
+    var second = Files.readAllLines(runs.getLast()).stream().skip(1);
+    return remarks + Stream.concat(first.stream(), second).collect(Collectors.joining("\n", "", "\n"));
+}
+
+/// Shows how zdb as it is compares with an earlier version, and gives the exit code of `zdbCompare`.
+static int compared(String earlier, List<Path> before, List<Path> now) throws IOException, InterruptedException {
+    var comparison = run("./zdbCompare", joined(before), joined(now));
+    if (comparison.exitCode() > 1) {
+        throw new IllegalStateException(comparison.output());
+    }
+    Log.SYSTEM.out("\ncompared with " + earlier);
+    IO.println(comparison.output().lines().skip(1).collect(Collectors.joining("\n")));
+    return comparison.exitCode();
+}
+
 static String joined(List<Path> files) {
     return files.stream().map(Path::toString).collect(Collectors.joining(","));
 }
@@ -335,13 +431,16 @@ String usage() {
     return """
             Usage: %1$s start <title> <workload>   Test and profile zdb as it is, and open a round
                    %1$s check                      Test the change, and measure it in turn with the start
+                   %1$s release <last> <anchor>    Test zdb as it is, and measure it in turn with two released jars
               -help     Show this help
               -version  Show version
-            The log is %2$s, everything else is in %3$s. A second check of the same change adds measurements.
+            The log is %2$s, everything else is in %3$s and %6$s. A second check of the same change adds measurements.
+            `release` needs no round: <last> is the jar of the last release, <anchor> that of an older one that stays the same.
+            It keeps the metrics as %4$s/<version>.tsv, with the version of %5$s.
             It commits nothing and takes no change back.
             Needs zunit on the PATH, and zdbBench, zdbCompare and zdbProfile in this folder.
-            Exit code: 0 nothing got worse, 1 something got worse, 2 the round cannot go on
-            """.formatted(name, LOG_FILE, ROUNDS);
+            Exit code: 0 nothing got worse, 1 something got worse, 2 it cannot go on
+            """.formatted(name, LOG_FILE, ROUNDS, HISTORY, VERSION_FILE, RELEASES);
 }
 
 void main(String... args) throws Exception {
@@ -354,6 +453,8 @@ void main(String... args) throws Exception {
             start(arguments.get(1), arguments.get(2));
         } else if (arguments.equals(List.of("check"))) {
             System.exit(check());
+        } else if (arguments.size() == 3 && arguments.getFirst().equals("release")) {
+            System.exit(release(Path.of(arguments.get(1)), Path.of(arguments.get(2))));
         } else if (!arguments.equals(List.of("-version"))) {
             throw new IllegalStateException(usage());
         }

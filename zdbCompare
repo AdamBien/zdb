@@ -1,9 +1,11 @@
 #!/usr/bin/env -S java --source 25
 
 String name = MethodHandles.lookup().lookupClass().getName();
-String version = "2026-12-30.2";
+String version = "2026-12-31.1";
 
 static final String ALL = "--all";
+/// Starts a line that `zdbRound release` adds about the version, such as the date and the machine.
+static final String REMARK = "#";
 static final String HEADER = "benchmark\tmetric\tunit\tbetter\tmedian\tlower quartile\tupper quartile";
 static final int WORSE = 1;
 static final int WRONG_USAGE = 2;
@@ -162,7 +164,7 @@ record Comparison(Metric before, Metric after) {
 }
 
 static Stream<Metric> metrics(Path file) throws IOException {
-    var lines = Files.readAllLines(file);
+    var lines = Files.readAllLines(file).stream().filter(line -> !line.startsWith(REMARK)).toList();
     if (lines.size() < 2 || !lines.getFirst().equals(HEADER)) {
         throw new IllegalArgumentException("not the output of zdbBench --tsv: " + file);
     }
