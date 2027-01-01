@@ -35,7 +35,15 @@ try (var connection = DriverManager.getConnection("jdbc:zdb:memory:notes;create=
 
 ## Use
 
-Put `zdb.jar` on the application's class path.
+Put `zdb.jar` on the application's class path, or add zdb as a dependency from [Maven Central](https://central.sonatype.com/artifact/com.airhacks/zdb):
+
+```xml
+<dependency>
+    <groupId>com.airhacks</groupId>
+    <artifactId>zdb</artifactId>
+    <version>2027.01.01.02</version>
+</dependency>
+```
 
 ### JDBC
 
