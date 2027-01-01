@@ -4,7 +4,6 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
-import java.util.Objects;
 import java.util.Optional;
 import airhacks.zdb.schema.control.Rejection.Reason;
 
@@ -31,10 +30,21 @@ public record Row(List<Object> values) {
 
     /// The values a key, an index or a foreign key compares. A row that lacks one of them shares its key with no row.
     public Optional<List<Object>> key(List<Integer> positions) {
-        var key = positions.stream().map(this.values::get).toList();
-        if (key.stream().anyMatch(byte[].class::isInstance)) {
-            throw Reason.NOT_IMPLEMENTED.of("BLOB values in keys or unique indexes");
+        var key = new Object[positions.size()];
+        var missing = false;
+        for (var index = 0; index < key.length; index++) {
+            var value = this.values.get(positions.get(index));
+            if (value instanceof byte[]) {
+                throw Reason.NOT_IMPLEMENTED.of("BLOB values in keys or unique indexes");
+            }
+            if (value == null) {
+                missing = true;
+            }
+            key[index] = value;
         }
-        return key.stream().allMatch(Objects::nonNull) ? Optional.of(key) : Optional.empty();
+        if (missing) {
+            return Optional.empty();
+        }
+        return Optional.of(List.of(key));
     }
 }

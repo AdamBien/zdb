@@ -14,6 +14,7 @@ import airhacks.zdb.recovery.Requirement;
 import airhacks.zdb.recovery.control.JournalFile.Entry;
 import airhacks.zdb.recovery.control.Started.Note;
 import airhacks.zdb.recovery.entity.Database;
+import airhacks.zdb.recovery.entity.StartEvent;
 import airhacks.zdb.rows.control.StoredRows;
 import airhacks.zdb.schema.control.Definitions;
 import airhacks.zdb.schema.control.Rejection.Reason;
@@ -27,14 +28,37 @@ public interface Places {
     String TAKEN = "zdb.lock";
     String COPY_UNFINISHED = "copy.unfinished";
 
+    @Requirement({ R8_3, R8_4, R8_5 })
+    static Started start(Database database) {
+        var event = new StartEvent();
+        event.begin();
+        try {
+            var started = start(database, event);
+            event.succeeded(started.note().text());
+            return started;
+        } catch (airhacks.zdb.schema.control.Rejection rejection) {
+            event.rejected(rejection.sqlState());
+            throw rejection;
+        } catch (airhacks.zdb.transactions.control.Rejection rejection) {
+            event.rejected(rejection.sqlState());
+            throw rejection;
+        } finally {
+            event.end();
+            if (event.shouldCommit()) {
+                event.database = database.toString();
+                event.commit();
+            }
+        }
+    }
+
     @Requirement({ R1_1, R1_2, R1_3, R1_4, R1_5, R1_6, R1_9, R2_1, R2_2, R2_3, R2_4, R5_4, R5_8, R7_1, R7_2, R7_3, R7_4, R7_5,
             R7_7, R7_8, R7_9 })
-    static Started start(Database database) {
+    static Started start(Database database, StartEvent event) {
         var place = database.place().orElseThrow();
         requireDatabaseOrNothing(place);
         var taken = take(place);
         try {
-            return started(database, place, () -> release(taken));
+            return started(database, place, () -> release(taken), event);
         } catch (RuntimeException rejection) {
             release(taken);
             throw rejection;
@@ -44,17 +68,19 @@ public interface Places {
         }
     }
 
-    static Started started(Database database, Path place, Runnable release) throws IOException {
+    static Started started(Database database, Path place, Runnable release, StartEvent event) throws IOException {
         var file = JournalFile.in(place);
-        var entries = file.exists() ? file.read().entries() : List.<Entry>of();
+        var content = file.exists() ? file.read() : JournalFile.Content.none();
+        var entries = content.entries();
+        event.read(entries.size(), content.length());
         var definitions = new Definitions();
         var storedRows = new StoredRows();
         confirmedState(entries).restoreInto(definitions, storedRows);
         var whole = new Entry(JournalFile.CHANGE, Change.whole(definitions, storedRows).encoded());
         file.write(List.of(whole, Entry.of(JournalFile.START)));
         var work = RunningWork.configured();
-        work.keepChangesIn(new StoredJournal(file, definitions, storedRows));
-        var running = RunningDatabases.started(new RunningDatabase(database, definitions, storedRows, work, release));
+        work.keepChangesIn(new StoredJournal(database, file, definitions, storedRows));
+        var running = RunningDatabases.started(new RunningDatabase(database, definitions, storedRows, work, file, release));
         return new Started(running, note(entries));
     }
 
@@ -145,7 +171,7 @@ public interface Places {
         running.work().stop();
         try {
             if (running.database().hasStorage()) {
-                JournalFile.in(running.database().place().orElseThrow()).append(Entry.of(JournalFile.STOP));
+                running.file().append(Entry.of(JournalFile.STOP));
             }
         } catch (IOException _) {
             throw Reason.STORAGE_FAILED.of();

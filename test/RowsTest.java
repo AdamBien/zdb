@@ -1,5 +1,6 @@
 import static airhacks.zdb.rows.Requirement.Rn.*;
 import airhacks.zdb.query.boundary.QueryStatements;
+import airhacks.zdb.query.control.Answering;
 import airhacks.zdb.query.control.OpenCursors;
 import airhacks.zdb.recovery.boundary.Databases;
 import airhacks.zdb.recovery.control.RunningDatabase;
@@ -27,6 +28,8 @@ static final String NO_ROW_FOUND = "02000: No row was found for FETCH, UPDATE or
 static final String P_ROWS = "INSERT INTO P VALUES (1, 'a'), (2, 'b'), (3, 'c')";
 static final List<String> UNFINISHED = List.of(P, P_ROWS, OFF, "INSERT INTO P VALUES (4, 'd')", "UPDATE P SET NAME = 'x' WHERE ID = 1",
         "DELETE FROM P WHERE ID = 2");
+static final String NUMBERED = "CREATE TABLE N (ID INT GENERATED ALWAYS AS IDENTITY, A INT)";
+static final List<String> REMOVED = List.of(P, P_ROWS, "DROP TABLE P");
 static final String OPEN_C = "OPEN C SELECT ID, NAME FROM P FOR UPDATE";
 static final String NO_CURRENT_ROW = "24000";
 static final String NO_SUCH_CURSOR = "42X30";
@@ -177,6 +180,11 @@ static Step seenBy(String client, String table, List<?>... rows) {
     return new Check("rows of %s seen by %s".formatted(table, client), database -> database.rowsSeenBy(client, table), List.of(rows));
 }
 
+/// The rows that the database holds for any table, whether or not it still exists.
+static Step holds(long rows) {
+    return new Check("rows held", database -> database.stored().confirmedRows(), rows);
+}
+
 static Step writer(String client, boolean expected) {
     return new Check("writer role of " + client, database -> database.isWriter(client), expected);
 }
@@ -201,15 +209,31 @@ static Path emptyPlace() {
     }
 }
 
-/// The application runs the statements, stops the database, and starts it again.
 static Object rowsAfterStop(String table, List<String> statements) {
+    return databaseAfterStop(statements).rowsSeenBy("A", table);
+}
+
+/// The application runs the statements, stops the database, and starts it again.
+static Database databaseAfterStop(List<String> statements) {
     var place = emptyPlace();
     var databases = new Databases();
     var running = databases.startDatabase(place).running();
     var client = Database.of(running).client("A");
-    var failed = statements.stream().filter(sql -> !client.outcome(sql).matches("OK|\\d+ rows")).toList();
+    statements.forEach(sql -> {
+        var outcome = client.outcome(sql);
+        assert outcome.matches("OK|\\d+ rows") : "`%s` gave %s".formatted(sql, outcome);
+    });
     databases.stopDatabase(running);
-    return failed.isEmpty() ? Database.of(databases.startDatabase(place).running()).rowsSeenBy("A", table) : failed;
+    return Database.of(databases.startDatabase(place).running());
+}
+
+/// Session B begins a question, and session A removes the table before the question reads its rows.
+static List<List<Object>> rowsOfEarlierQuestion(Database database) {
+    return database.client("B").session().ask(unit -> {
+        var question = Answering.of(database.definitions(), database.stored(), unit);
+        database.client("A").run("DROP TABLE P");
+        return question.answer("SELECT ID FROM P").rows();
+    });
 }
 
 /// Another application runs the statements and ends without a stop; this application then starts the database.
@@ -379,7 +403,17 @@ static List<Case> unitOfWork() {
             afterCrash("P", List.of(P, P_ROWS, OFF, "TRUNCATE TABLE P"), row(1L, "a"), row(2L, "b"), row(3L, "c"))),
         new Case(R8_4, a(P), a(OFF), a("INSERT INTO P VALUES (1, 'a')", 1), aRejected("INSERT INTO P VALUES (2, 'b'), (1, 'c')", SHARED_KEY),
             aRejected("INSERT INTO P VALUES (3, 'c'), (4, 'toolong')", "22001"), shows("P", row(1L, "a"))),
-        new Case(R8_5, a(P), a("INSERT INTO P VALUES (1, 'a')", 1), a("DROP TABLE P"), a(P), shows("P")));
+        new Case(R8_5, a(P), a("INSERT INTO P VALUES (1, 'a')", 1), a("DROP TABLE P"), a(P), shows("P")),
+        new Case(R8_5, a(P), a(P_ROWS, 3), a("CREATE TABLE K (A INT)"), a("INSERT INTO K VALUES (1)", 1), holds(4), a("DROP TABLE P"), holds(1),
+            shows("K", row(1L))),
+        new Case(R8_5, a(P), a(P_ROWS, 3), a(OFF), a("DROP TABLE P"), holds(3), a("ROLLBACK WORK"), holds(3),
+            shows("P", row(1L, "a"), row(2L, "b"), row(3L, "c"))),
+        new Case(R8_5, a(OFF), a(P), a(P_ROWS, 3), a("DROP TABLE P"), a("COMMIT WORK"), holds(0)),
+        new Case(R8_5, a(NUMBERED), a("INSERT INTO N (A) VALUES (7)", 1), a("DROP TABLE N"),
+            new Check("automatic numbers", database -> database.stored().lastNumbers(), Map.of())),
+        new Case(R8_5, new Check("rows held after a stop and a start", _ -> databaseAfterStop(REMOVED).stored().confirmedRows(), 0L)),
+        new Case(R8_5, a(P), a(P_ROWS, 3), new Check("rows of a question that began before the removal",
+            database -> rowsOfEarlierQuestion(database), List.of(row(1L), row(2L), row(3L)))));
 }
 
 /// The statements that rely on `query` for a condition, a computed value or the answer of a question.

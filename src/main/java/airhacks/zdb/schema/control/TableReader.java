@@ -2,6 +2,7 @@ package airhacks.zdb.schema.control;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import airhacks.zdb.schema.control.Rejection.Reason;
 import airhacks.zdb.schema.entity.Column;
 import airhacks.zdb.schema.entity.Column.Kind;
@@ -212,7 +213,7 @@ public class TableReader {
         var precision = reader.number();
         var scale = reader.accept(",") ? reader.number() : 0;
         reader.expect(")");
-        return "%s(%d,%d)".formatted(typeName, precision, scale);
+        return String.format(Locale.ROOT, "%s(%d,%d)", typeName, precision, scale);
     }
 
     static String character(StatementReader reader) {
@@ -249,7 +250,7 @@ public class TableReader {
         if (length < 1) {
             throw Reason.INVALID_LENGTH.of(length);
         }
-        return "(%d)".formatted(length);
+        return String.format(Locale.ROOT, "(%d)", length);
     }
 
     static String largeLength(StatementReader reader) {
@@ -259,7 +260,7 @@ public class TableReader {
         var length = reader.number();
         var factor = multiplier(reader);
         reader.expect(")");
-        return "(%d)".formatted(Math.min(length * factor, Integer.MAX_VALUE));
+        return String.format(Locale.ROOT, "(%d)", Math.min(length * factor, Integer.MAX_VALUE));
     }
 
     static long multiplier(StatementReader reader) {

@@ -1,7 +1,9 @@
 import static airhacks.zdb.query.Requirement.Rn.*;
+import java.lang.ref.WeakReference;
 import airhacks.zdb.query.Requirement.Rn;
 import airhacks.zdb.query.boundary.QueryStatements;
 import airhacks.zdb.query.control.Answer;
+import airhacks.zdb.query.control.OpenCursors;
 import airhacks.zdb.rows.boundary.RowStatements;
 import airhacks.zdb.rows.control.StoredRows;
 import airhacks.zdb.schema.boundary.SchemaStatements;
@@ -27,13 +29,14 @@ static final String NO_SUCH_CURSOR = "42X30";
 static final String SYNTAX = "42X01";
 
 record Client(Session session, TransactionStatements transactions, SchemaStatements schema, RowStatements rows,
-        QueryStatements query) {
+        QueryStatements query, OpenCursors cursors) {
 
     static Client of(Database database) {
         var session = new Session(database.work());
+        var cursors = new OpenCursors();
         return new Client(session, new TransactionStatements(session, database.definitions()),
                 new SchemaStatements(database.definitions()), new RowStatements(database.definitions(), database.stored()),
-                new QueryStatements(session, database.definitions(), database.stored()));
+                new QueryStatements(session, database.definitions(), database.stored(), cursors), cursors);
     }
 
     String run(String sql) {
@@ -73,6 +76,14 @@ record Client(Session session, TransactionStatements transactions, SchemaStateme
     String close(String cursor) {
         query.closeCursor(cursor);
         return OK;
+    }
+
+    /// Closes the cursor in an open unit of work and tells whether its rows can leave the memory.
+    boolean releases(String cursor) {
+        var opened = new WeakReference<>(cursors.open(cursor));
+        query.closeCursor(cursor);
+        System.gc();
+        return opened.get() == null;
     }
 
     boolean isWriter() {
@@ -143,6 +154,10 @@ static Step open(String cursor, String question, String outcome) {
 
 static Step step(String cursor, String outcome) {
     return new Step("A", "step " + cursor, c -> c.step(cursor), outcome);
+}
+
+static Step released(String cursor) {
+    return new Step("A", "memory released by closing " + cursor, c -> String.valueOf(c.releases(cursor)), "true");
 }
 
 static Step close(String cursor, String outcome) {
@@ -359,7 +374,10 @@ static List<Case> cases() {
             open("C", MARKED, OK),
             close("C", OK),
             step("C", NO_SUCH_CURSOR),
-            open("C", MARKED, OK))),
+            open("C", MARKED, OK),
+            released("C"),
+            open("C", MARKED, OK),
+            step("C", "[3]"))),
         new Case(R6_6, open(
             open("C", MARKED, OK),
             a("COMMIT WORK"),

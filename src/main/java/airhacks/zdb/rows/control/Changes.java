@@ -47,6 +47,7 @@ public class Changes {
         this.definitions = definitions;
         this.stored = stored;
         definitions.checkExistingRowsWith(this::requireFitting);
+        definitions.keepRowsWith(stored::keepOnly);
     }
 
     /// From now on an unqualified name in a statement refers to this schema.

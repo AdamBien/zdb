@@ -40,12 +40,18 @@ public class JournalFile {
     /// The entries of a file and the length up to which the file is intact.
     record Content(List<Entry> entries, long intactLength, long length) {
 
+        static Content none() {
+            return new Content(List.of(), 0, 0);
+        }
+
         boolean endsCutShort() {
             return this.intactLength < this.length;
         }
     }
 
     Path file;
+    /// The length up to which this object wrote whole entries. What lies behind it is a part of an entry that failed.
+    long intactLength;
 
     JournalFile(Path file) {
         this.file = file;
@@ -107,15 +113,50 @@ public class JournalFile {
         return Reason.DAMAGED_DATA.of(this.file, cause);
     }
 
-    /// Adds one entry and returns only after host storage holds it.
-    void append(Entry entry) throws IOException {
+    /// Adds one entry and returns the bytes written, only after host storage holds them. A failure leaves no part of the entry.
+    /// When storage does not even let the part be cut, no entry follows until it does: behind a part no entry can be read.
+    long append(Entry entry) throws IOException {
+        if (Files.size(this.file) > this.intactLength) {
+            cutToIntactLength();
+        }
+        var bytes = framed(entry);
         try (var channel = FileChannel.open(this.file, StandardOpenOption.WRITE, StandardOpenOption.APPEND)) {
-            channel.write(ByteBuffer.wrap(framed(entry)));
+            store(channel, bytes);
+        } catch (IOException failure) {
+            try {
+                cutToIntactLength();
+            } catch (IOException notCut) {
+                failure.addSuppressed(notCut);
+            }
+            throw failure;
+        }
+        this.intactLength += bytes.length;
+        return bytes.length;
+    }
+
+    /// A single write may take only a part of the bytes, as on storage that is nearly full.
+    static void store(FileChannel channel, byte[] bytes) throws IOException {
+        var remaining = ByteBuffer.wrap(bytes);
+        while (remaining.hasRemaining()) {
+            channel.write(remaining);
+        }
+        channel.force(true);
+    }
+
+    /// An interrupt closes the channel of the entry and would close this one too, so it waits until the file is cut.
+    void cutToIntactLength() throws IOException {
+        var interrupted = Thread.interrupted();
+        try (var channel = FileChannel.open(this.file, StandardOpenOption.WRITE)) {
+            channel.truncate(this.intactLength);
             channel.force(true);
+        } finally {
+            if (interrupted) {
+                Thread.currentThread().interrupt();
+            }
         }
     }
 
-    /// Replaces the file by one that holds exactly these entries. A crash leaves the earlier file or the new one, never a mix.
+    /// Replaces the file by one that holds exactly these entries. A crash or a failure leaves the earlier file or the new one, never a mix.
     void write(List<Entry> entries) throws IOException {
         var unfinished = this.file.resolveSibling(NAME + UNFINISHED);
         var bytes = new ByteArrayOutputStream();
@@ -126,10 +167,13 @@ public class JournalFile {
         }
         try (var channel = FileChannel.open(unfinished, StandardOpenOption.CREATE, StandardOpenOption.WRITE,
                 StandardOpenOption.TRUNCATE_EXISTING)) {
-            channel.write(ByteBuffer.wrap(bytes.toByteArray()));
-            channel.force(true);
+            store(channel, bytes.toByteArray());
+        } catch (IOException failure) {
+            Files.deleteIfExists(unfinished);
+            throw failure;
         }
         Files.move(unfinished, this.file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+        this.intactLength = bytes.size();
     }
 
     static byte[] framed(Entry entry) throws IOException {

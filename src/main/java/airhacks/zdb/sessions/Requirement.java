@@ -55,6 +55,8 @@ public @interface Requirement {
         R3_9("R3.9", "When the application sends the same statement again, the BC shall run it again."),
         /// When a statement arrives while another statement of the same session runs, the BC shall run it after the first one ends.
         R3_10("R3.10", "When a statement arrives while another statement of the same session runs, the BC shall run it after the first one ends."),
+
+        R3_11("R3.11", "The BC shall read keywords and unquoted names the same way in every locale of the application."),
         /// When the statement defines, changes or removes a definition, the BC shall do what `schema` states for that statement.
         R4_1("R4.1", "When the statement defines, changes or removes a definition, the BC shall do what `schema` states for that statement."),
         /// When the statement adds, changes or removes rows, the BC shall do what `rows` states for that statement.
@@ -112,7 +114,27 @@ public @interface Requirement {
         /// If a request arrives after the stop of its database, then the BC shall reject it with Derby's ended-connection error.
         R8_7("R8.7", "If a request arrives after the stop of its database, then the BC shall reject it with Derby's ended-connection error."),
         /// While the application neither closes a session nor stops its database, the BC shall keep the session open.
-        R8_8("R8.8", "While the application neither closes a session nor stops its database, the BC shall keep the session open.");
+        R8_8("R8.8", "While the application neither closes a session nor stops its database, the BC shall keep the session open."),
+        /// When the BC has run a statement or opened a named cursor, the BC shall emit an event that names the database and the kind of the statement.
+        R9_1("R9.1", "When the BC has run a statement or opened a named cursor, the BC shall emit an event that names the database and the kind of the statement."),
+        /// When the BC has run a statement, the BC shall give its event the number of rows that the answer holds or that the statement added, changed or removed.
+        R9_2("R9.2", "When the BC has run a statement, the BC shall give its event the number of rows that the answer holds or that the statement added, changed or removed."),
+        /// If the BC rejects a statement, then the BC shall give its event the outcome `rejected` and the SQL state of the error.
+        R9_3("R9.3", "If the BC rejects a statement, then the BC shall give its event the outcome `rejected` and the SQL state of the error."),
+        /// If the first word of a statement starts no statement of the SQL subset, then the BC shall give its event the kind `OTHER`.
+        R9_4("R9.4", "If the first word of a statement starts no statement of the SQL subset, then the BC shall give its event the kind `OTHER`."),
+        /// The BC shall leave the text of the statement, its values and the text of its error out of the event that R9.1 states.
+        R9_5("R9.5", "The BC shall leave the text of the statement, its values and the text of its error out of the event that R9.1 states."),
+        /// Where a recording asks for statement texts, when the BC has run a statement or opened a named cursor, the BC shall emit a text event that holds the statement as the application sent it.
+        R10_1("R10.1", "Where a recording asks for statement texts, when the BC has run a statement or opened a named cursor, the BC shall emit a text event that holds the statement as the application sent it."),
+        /// Where no recording asks for statement texts, the BC shall emit no text event.
+        R10_2("R10.2", "Where no recording asks for statement texts, the BC shall emit no text event."),
+        /// The BC shall give a text event the database, the kind, the outcome and the SQL state of its statement.
+        R10_3("R10.3", "The BC shall give a text event the database, the kind, the outcome and the SQL state of its statement."),
+        /// The BC shall leave the values for `?` marks out of a text event.
+        R10_4("R10.4", "The BC shall leave the values for `?` marks out of a text event."),
+        /// Where a recording states a shortest duration, the BC shall emit a text event only for a statement that ran at least that long.
+        R10_5("R10.5", "Where a recording states a shortest duration, the BC shall emit a text event only for a statement that ran at least that long.");
 
         private final String id;
         private final String statement;

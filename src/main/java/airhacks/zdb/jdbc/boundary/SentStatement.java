@@ -13,6 +13,7 @@ import java.sql.Time;
 import java.sql.Timestamp;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Optional;
 import java.util.TreeMap;
 import java.util.stream.Stream;
@@ -53,7 +54,7 @@ public class SentStatement {
     }
 
     static boolean isQuestion(String statement) {
-        var start = statement.strip().toUpperCase();
+        var start = statement.strip().toUpperCase(Locale.ROOT);
         return QUESTION_STARTS.stream().anyMatch(start::startsWith);
     }
 

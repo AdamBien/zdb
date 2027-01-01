@@ -1,6 +1,7 @@
 package airhacks.zdb.query.control;
 
 import java.util.List;
+import java.util.Locale;
 import java.util.Optional;
 import airhacks.zdb.query.entity.Cursor;
 import airhacks.zdb.rows.control.StoredRows;
@@ -41,7 +42,7 @@ public class StatedQuestions {
     }
 
     public void openCursor(String name, String statement, Object... parameters) {
-        this.session.run(unit -> open(unit, name.toUpperCase(), statement, parameters));
+        this.session.run(unit -> open(unit, name.toUpperCase(Locale.ROOT), statement, parameters));
     }
 
     void open(UnitOfWork unit, String name, String statement, Object... parameters) {
@@ -55,10 +56,10 @@ public class StatedQuestions {
 
     /// Gives the next row of the cursor; empty when there are no more rows.
     public Optional<List<Object>> stepCursor(String name) {
-        return this.cursors.open(name.toUpperCase()).step();
+        return this.cursors.open(name.toUpperCase(Locale.ROOT)).step();
     }
 
     public void closeCursor(String name) {
-        this.cursors.close(name.toUpperCase());
+        this.cursors.close(name.toUpperCase(Locale.ROOT));
     }
 }

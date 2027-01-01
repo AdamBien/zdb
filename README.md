@@ -1,6 +1,6 @@
 # zdb
 
-Embedded relational database for Java: one 355 kB jar, no dependencies, in memory or on disk.
+Embedded relational database for Java: one 365 kB jar, no dependencies, in memory or on disk.
 
 zdb runs in the application's process, without a server. The application reaches it through JDBC or zdb's own sessions and works on its data in a subset of Derby's SQL, in transactions whose committed changes survive a crash.
 
@@ -78,6 +78,66 @@ databases.stopDatabase(database);
 `Databases` is in `airhacks.zdb.recovery.boundary`, `Sessions` in `airhacks.zdb.sessions.boundary`. A database started with a name instead of a path (`startDatabase("scratch")`) is in-memory. A JDBC URL also reaches a running database that was started this way.
 
 [`zdbDemo`](zdbDemo) is a runnable script with more statements.
+
+## Observability
+
+zdb emits JDK Flight Recorder events under the category `zdb`. It starts no recording itself: any recording of the application's process holds them.
+
+```
+java -XX:StartFlightRecording=filename=app.jfr,settings=profile -cp zdb.jar App.java
+jfr print --events 'airhacks.zdb.*' app.jfr
+```
+
+| Event | When | Fields |
+|---|---|---|
+| `airhacks.zdb.sessions.Statement` | a session or a JDBC connection ran a statement or opened a named cursor | `database`, `kind`, `rows`, `outcome`, `sqlState` |
+| `airhacks.zdb.sessions.StatementText` | as `Statement`, but **off by default** | `database`, `kind`, `outcome`, `sqlState`, `sql` |
+| `airhacks.zdb.recovery.Confirmation` | a commit wrote its changes to disk | `database`, `bytes`, `outcome` |
+| `airhacks.zdb.recovery.Start` | a database on disk started | `database`, `note`, `entries`, `bytes`, `outcome`, `sqlState` |
+| `airhacks.zdb.recovery.Usage` | every 10 s for each running database, on disk or in memory | `database`, `tables`, `rows`, `openUnits`, `oldestUnitAge`, `undoSteps` |
+
+- `outcome` is `success`, `rejected` with Derby's SQL state, or `failed`.
+- Except for `StatementText`, an event holds no SQL text, no values and no error text, because a recording is handed around. `kind` is the first word of the statement, such as `SELECT`, and the stack trace leads to the code that sent it. `database` is the path or the name of the database.
+- The JDK records the wait of one writer for another as `jdk.JavaMonitorWait` on `RunningWork`, by default from 20 ms on.
+- A custom runtime image needs the module `jdk.jfr` beside `java.sql`.
+
+### Memory usage
+
+The JDK records the heap, `Usage` tells which database fills it. A recording can shorten the period:
+
+```
+java '-XX:StartFlightRecording=filename=app.jfr,settings=profile,+airhacks.zdb.recovery.Usage#period=1s' -cp zdb.jar App.java
+jfr print --events Usage,GCHeapSummary app.jfr
+```
+
+- `tables` and `rows` are committed. `rows` counts what is held in memory, whether or not the table still exists.
+- `openUnits` are transactions neither committed nor rolled back. A steady rise points to connections that are not closed.
+- `undoSteps` are the changes these transactions can still undo. Each keeps an earlier state in memory.
+
+### SQL statements and slow queries
+
+`StatementText` records each statement as the application sent it. A recording switches it on; the `+` is required:
+
+```
+java '-XX:StartFlightRecording=filename=app.jfr,settings=profile,+airhacks.zdb.sessions.StatementText#enabled=true' -cp zdb.jar App.java
+```
+
+With a threshold it becomes a slow-query log, here for statements that take 20 ms or longer:
+
+```
+java '-XX:StartFlightRecording=filename=app.jfr,settings=profile,+airhacks.zdb.sessions.StatementText#enabled=true,+airhacks.zdb.sessions.StatementText#threshold=20ms' -cp zdb.jar App.java
+```
+
+It can also be switched on in a running application, without a restart:
+
+```
+jcmd <pid> JFR.start name=sql settings=none '+airhacks.zdb.sessions.StatementText#enabled=true' filename=sql.jfr
+jcmd <pid> JFR.stop name=sql
+jfr print --events StatementText sql.jfr
+```
+
+- **The recording then holds data.** Values written into a statement are recorded: `VALUES (1, 'secret')` puts `secret` into the file. Values passed for `?` marks are not.
+- While one recording has `StatementText` on, every other recording of the same process receives it too.
 
 ## SQL subset
 
@@ -187,12 +247,88 @@ zb
 
 | | |
 |---|---|
-| Size of `zbo/zdb.jar` | 355 kB (354,901 bytes) |
-| Sources | 96 files, about 12,000 lines |
+| Size of `zbo/zdb.jar` | 365 kB (365,020 bytes) |
+| Sources | 101 files, about 12,500 lines |
 | Compile and package | under 1 second |
 | Full build with the 17 test classes | about 6.5 seconds |
 
 Measured on Linux with Java 25 and 9 cores, as the wall-clock time of `zb`.
+
+## Profiling
+
+`zprofile` from [zround](https://github.com/AdamBien/zround) shows which methods of zdb cost the most time and memory. It records a workload of [`zdbBench`](zdbBench) with JDK Flight Recorder and needs a built `zbo/zdb.jar`:
+
+```
+zprofile "insert, each confirmed" --seconds 5
+```
+
+The first rows of its table:
+
+```
+method                                        own time  with calls  allocation
+Row.key                                            47%         47%         54%
+Changes.requireDistinct                            22%         69%         20%
+Changes.references                                  9%          9%          6%
+```
+
+- `own time` is the time in the method itself and in the JDK methods it called, `with calls` adds the zdb methods below it, and `allocation` is its own share of the allocated bytes.
+- The shares refer to the samples that saw zdb, so they rank the methods of one recording and do not tell whether zdb became faster.
+- Waiting and native calls, such as writing to disk, are not sampled.
+
+It also reads the recording of an application, such as the `app.jfr` from [Observability](#observability):
+
+```
+zprofile app.jfr
+```
+
+`./zdbBench -help` lists the workloads, `zprofile -help` the options. Recordings are kept in `target/profiles`.
+
+## Bug fixes
+
+[zfix](https://github.com/AdamBien/zfix) proves that a test catches a bug and that the change fixes it. It compares with the last commit, and has to be on the PATH:
+
+```
+zfix
+```
+
+With a coding agent, the [`/bug-fix`](https://github.com/AdamBien/airails/tree/main/java/bug-fix) skill from [airails.dev](https://airails.dev) follows the steps below.
+
+1. When the fix will be on a path that every statement or confirmation takes, first open a round of [Performance changes](#performance-changes), with the expectation that no metric changes. A round starts only while all tests pass, so it comes before the new test.
+2. Write a test that fails because of the bug, labelled with the spec statement that the bug breaks. Without such a statement, extend the spec first.
+3. Run `zfix`: the test has to fail with the zdb of the last commit, for the expected reason.
+4. Make the smallest change that removes the cause.
+5. Run `zfix` again: the test still fails with the zdb of the last commit, and all tests pass with the change. It exits with 0 only then.
+6. End the round, if there is one, with `zround check` and a decision.
+7. Commit the fix by itself, together with its test.
+
+## Performance changes
+
+[zround](https://github.com/AdamBien/zround) checks whether one change of zdb made it faster or smaller without making anything else worse. Its README explains the steps of a round. The scripts `zround`, `zcompare` and `zprofile` have to be on the PATH.
+
+With a coding agent, the [`/performance-round`](https://github.com/AdamBien/airails/tree/main/java/performance-round) skill from [airails.dev](https://airails.dev) leads through a round.
+
+```
+zround start "Row key" "insert, each confirmed"
+zround check
+zround confirm "insert, 1000 rows"
+```
+
+- The workloads come from `zdbBench`, `./zdbBench -help` lists them.
+- The log is [`benchmarks/rounds.md`](benchmarks/rounds.md). Commit it together with the change, or alone when the change is discarded.
+- [What the rounds achieved](benchmarks/README.md) sums up the gains. When a kept round brings one, add it there together with the decision, and commit both with the change.
+- A full `check` takes about four minutes. Leave the machine alone meanwhile.
+- `confirm` measures in memory only, so it cannot settle a doubt about a persistent rate or a size. For these, run `check` again: it adds measurements.
+
+### Before a release
+
+```
+zround release
+```
+
+- Set the version in `version.txt` first, and commit it with the change. `release` keeps the metrics as `benchmarks/<version>.tsv`: commit this file too, before the push.
+- It compares zdb with the last release and with the anchor in `benchmarks/anchor.txt`, and takes about five minutes.
+- Run it on the machine that measured the earlier versions, since speeds do not compare otherwise. Each file names its environment.
+- When it suggests a new anchor, run `zround anchor` after the push, once the release is published.
 
 ---
 

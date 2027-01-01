@@ -38,13 +38,19 @@ jobs:
 
       # Central rejects a duplicate anyway, but only after a build, a signing
       # pass and an upload. published reads pom.xml and version.txt from the
-      # working directory and exits 0 when the coordinates are already taken.
+      # working directory and exits 0 when the coordinates are already taken, 1 when
+      # they are free, and 2 when it got no usable answer. Only a clear "free" goes on.
       - name: Refuse to republish an existing version
         run: |
-          if .github/workflows/published; then
-            echo "That version is immutable. Run zbump, commit, then dispatch again."
-            exit 1
-          fi
+          answer=0
+          .github/workflows/published || answer=$?
+          case "$answer" in
+            1) ;;
+            0) echo "That version is immutable. Run zbump, commit, then dispatch again."
+               exit 1 ;;
+            *) echo "Cannot tell whether that version is published. Dispatch again later."
+               exit 1 ;;
+          esac
 
       - name: Fetch zb
         run: |
@@ -52,11 +58,23 @@ jobs:
             -o zb.jar \
             https://github.com/AdamBien/zb/releases/latest/download/zb.jar
 
-      # The POM sets maven.test.skip, so Maven's own build verifies nothing.
-      # zunit under zb is the only test gate, and it runs against the same commit
-      # Maven is about to publish.
-      - name: Build and test with zb
+      # On the PATH before the build, because zb runs zunit as its post-build hook.
+      - name: Fetch zunit
+        run: |
+          curl -fL --retry 8 --retry-delay 5 --retry-all-errors \
+            -o zunit \
+            https://raw.githubusercontent.com/AdamBien/zunit/main/zunit
+          chmod +x zunit
+          echo "$PWD" >> "$GITHUB_PATH"
+
+      - name: Build with zb
         run: java -jar zb.jar
+
+      # The POM sets maven.test.skip, so Maven's own build verifies nothing, and the
+      # hook of zb only warns when a test fails or zunit is missing. This step is the
+      # only test gate, and it runs against the same commit Maven is about to publish.
+      - name: Test
+        run: zunit
 
       # version.txt is the source of truth; the literal in pom.xml is allowed to
       # lag between releases and is overwritten here rather than trusted.

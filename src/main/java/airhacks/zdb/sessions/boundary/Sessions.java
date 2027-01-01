@@ -23,7 +23,7 @@ public interface Sessions {
     }
 
     /// Runs one statement of the SQL subset with a value for each `?` mark, in the order of the marks.
-    @Requirement({ R3_1, R3_2, R3_3, R3_4, R3_5, R3_6, R3_7, R3_8, R3_9, R3_10, R4_1, R4_2, R4_3, R4_4, R4_5, R4_6, R4_7, R5_1,
+    @Requirement({ R3_1, R3_2, R3_3, R3_4, R3_5, R3_6, R3_7, R3_8, R3_9, R3_10, R3_11, R4_1, R4_2, R4_3, R4_4, R4_5, R4_6, R4_7, R5_1,
             R5_2, R6_1, R6_2, R6_3, R6_4, R6_5, R6_6, R6_7 })
     static Answer runStatement(OpenSession session, String statement, Object... values) {
         return session.run(statement, values);

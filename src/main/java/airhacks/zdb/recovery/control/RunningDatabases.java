@@ -13,6 +13,7 @@ public interface RunningDatabases {
 
     static RunningDatabase started(RunningDatabase running) {
         RUNNING.put(running.database().identity(), running);
+        Usage.report();
         return running;
     }
 

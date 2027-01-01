@@ -5,6 +5,7 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
 import java.time.format.DateTimeFormatter;
+import java.util.Locale;
 import java.util.Map;
 import airhacks.zdb.rows.control.Values;
 import airhacks.zdb.schema.control.Rejection.Reason;
@@ -22,7 +23,7 @@ public interface Conversion {
     /// A column that stands for the type, so the sizes of the type apply as they do in a table.
     static Column typed(String type) {
         var open = type.indexOf('(');
-        var name = (open < 0 ? type : type.substring(0, open)).strip().toUpperCase();
+        var name = (open < 0 ? type : type.substring(0, open)).strip().toUpperCase(Locale.ROOT);
         var sizes = open < 0 ? "" : type.substring(open);
         var typeName = TYPE_NAMES.getOrDefault(name, name);
         var kind = Kind.of(typeName).orElseThrow(() -> Reason.NO_SUCH_TYPE.of(typeName));

@@ -5,12 +5,20 @@ import airhacks.zdb.recovery.Requirement.Rn;
 import airhacks.zdb.recovery.boundary.Databases;
 import airhacks.zdb.recovery.control.RunningDatabase;
 import airhacks.zdb.recovery.control.Started;
+import airhacks.zdb.recovery.entity.ConfirmationEvent;
+import airhacks.zdb.recovery.entity.StartEvent;
+import airhacks.zdb.recovery.entity.UsageEvent;
 import airhacks.zdb.rows.boundary.RowStatements;
 import airhacks.zdb.schema.boundary.SchemaStatements;
 import airhacks.zdb.schema.control.Rejection;
 import airhacks.zdb.transactions.boundary.TransactionStatements;
 import airhacks.zdb.transactions.control.Session;
 import airhacks.zdb.transactions.entity.UnitOfWork;
+import jdk.jfr.Event;
+import jdk.jfr.Name;
+import jdk.jfr.Recording;
+import jdk.jfr.consumer.RecordedEvent;
+import jdk.jfr.consumer.RecordingFile;
 
 static final String OK = "OK";
 static final String OFF = "AUTOCOMMIT OFF";
@@ -24,6 +32,12 @@ static final String NO_TABLE = "42X05";
 static final String NO_CONNECTION = "08003";
 static final String DAMAGED = "ZDB01";
 static final String LOG = "zdb.log";
+static final String STORAGE_FAILED = "XSLA4";
+static final String LARGE = "CREATE TABLE LARGE (ID INT, V VARCHAR(30000))";
+static final String LARGE_COUNT = "SELECT COUNT(*) FROM LARGE";
+/// The largest file of an application with little storage, in the blocks of `ulimit`: 100 or 200 kB, as the shell counts.
+/// The entry of eight large rows exceeds it on its own, so the test does not depend on how the system counts an appended file.
+static final int STORAGE_LIMIT = 200;
 
 /// One session of the application on a running database.
 record Client(Session session, TransactionStatements transactions, SchemaStatements schema, RowStatements rows,
@@ -158,6 +172,20 @@ record World(Rn req, Databases databases, Path folder) {
         }
     }
 
+    /// What a second application says that runs the statements with little storage and then crashes: each rejection, then "ready".
+    List<String> withLittleStorage(List<String> statements) {
+        var command = new ArrayList<>(List.of("sh", "-c", "ulimit -f " + STORAGE_LIMIT + "; exec \"$@\"", "sh",
+                ProcessHandle.current().info().command().orElse("java"), "-ea", "--source", "25",
+                "--class-path", System.getProperty("java.class.path"), "test/OtherApplication.java", place().toString()));
+        command.addAll(statements);
+        command.add("HALT");
+        try {
+            return new ProcessBuilder(command).redirectErrorStream(true).start().inputReader().lines().toList();
+        } catch (IOException failure) {
+            throw new UncheckedIOException(failure);
+        }
+    }
+
     void crashed(String... statements) {
         var command = new ArrayList<>(List.of(statements));
         command.add("HALT");
@@ -217,6 +245,38 @@ static void write(Path file, byte[] bytes) {
     }
 }
 
+static String largeRow(int id) {
+    return "INSERT INTO LARGE VALUES (" + id + ", '" + "x".repeat(30_000) + "')";
+}
+
+static List<String> largeRows(int rows) {
+    return IntStream.rangeClosed(1, rows).mapToObj(id -> largeRow(id)).toList();
+}
+
+/// Confirms large rows until the storage is full. Every rejection has to name the storage.
+/// Returns the number of the confirmed rows.
+static long fillStorage(World w) {
+    var rows = largeRows(8);
+    var said = w.withLittleStorage(Stream.concat(Stream.of(LARGE), rows.stream()).toList());
+    var rejected = said.stream().filter(STORAGE_FAILED::equals).count();
+    w.check("last word of the application", "ready", said.getLast());
+    w.check("any other word", rejected + 1, (long) said.size());
+    w.check("full storage", true, rejected > 0);
+    return rows.size() - rejected;
+}
+
+/// Leaves in the journal what a failed confirmation leaves when the file cannot be cut either: a copy of the last entry
+/// without its last bytes. `earlier` is the journal before that entry.
+static void leavePartialEntry(World w, byte[] earlier) {
+    var bytes = bytes(w.log());
+    var partial = Arrays.copyOfRange(bytes, earlier.length, bytes.length - 10);
+    try {
+        Files.write(w.log(), partial, StandardOpenOption.APPEND);
+    } catch (IOException failure) {
+        throw new UncheckedIOException(failure);
+    }
+}
+
 /// Host storage fails for the journal: a folder takes the place of the file. Returns the bytes to repair it with.
 static byte[] breakStorage(World w) {
     var intact = bytes(w.log());
@@ -236,6 +296,36 @@ static void repairStorage(World w, byte[] intact) {
         throw new UncheckedIOException(failure);
     }
     write(w.log(), intact);
+}
+
+/// The events of one kind that the work leaves behind for one database, in the order of their start.
+/// A periodic event is emitted once, after the work.
+static List<RecordedEvent> recorded(Class<? extends Event> type, String database, Runnable work) {
+    try (var recording = new Recording()) {
+        recording.enable(type).withoutThreshold().with("period", "endChunk");
+        recording.start();
+        work.run();
+        recording.stop();
+        var file = Files.createTempFile("zdb-events-", ".jfr");
+        recording.dump(file);
+        var events = RecordingFile.readAllEvents(file);
+        Files.delete(file);
+        return events.stream()
+                .filter(event -> event.getEventType().getName().equals(type.getAnnotation(Name.class).value()))
+                .filter(event -> database.equals(event.getString("database")))
+                .sorted(Comparator.comparing(RecordedEvent::getStartTime))
+                .toList();
+    } catch (IOException failure) {
+        throw new UncheckedIOException(failure);
+    }
+}
+
+/// The named fields of each event, in one line per event.
+static List<String> fields(List<RecordedEvent> events, String... names) {
+    return events.stream()
+            .map(event -> Stream.of(names).map(name -> String.valueOf(event.<Object>getValue(name))).collect(Collectors.joining(" ")))
+            .map(String::strip)
+            .toList();
 }
 
 record Case(Rn req, Consumer<World> scenario) {
@@ -351,6 +441,36 @@ static List<Case> cases() {
             List.of(OFF, THIRD).forEach(sql -> w.check(sql, OK, client.run(sql)));
             breakStorage(w);
             w.check("confirmation", "XSLA4", client.run("COMMIT"));
+        }),
+        new Case(R3_2, w -> {
+            var confirmed = fillStorage(w);
+            w.check("confirmed rows after the crash", "[[" + confirmed + "]]", w.afterStart(LARGE_COUNT));
+        }),
+        new Case(R3_2, w -> {
+            var running = w.filled();
+            var client = Client.of(running);
+            var earlier = bytes(w.log());
+            w.check("third row", OK, client.run(THIRD));
+            leavePartialEntry(w, earlier);
+            w.check("row behind the partial entry", OK, client.run("INSERT INTO T VALUES (4, 'd')"));
+            w.stop(running);
+            w.check("confirmed rows after the next start", "[[4]]", w.afterStart(COUNT));
+        }),
+        new Case(R3_2, w -> {
+            var running = w.filled();
+            var earlier = bytes(w.log());
+            w.check("third row", OK, Client.of(running).run(THIRD));
+            leavePartialEntry(w, earlier);
+            w.stop(running);
+            w.check("confirmed rows after a stop behind the partial entry", "[[3]]", w.afterStart(COUNT));
+        }),
+        new Case(R3_5, w -> {
+            var statements = new ArrayList<>(List.of(T, LARGE));
+            statements.addAll(largeRows(2));
+            statements.add("INSERT INTO LARGE SELECT A.ID, A.V FROM LARGE A, LARGE B, LARGE C");
+            statements.add(T_ROWS);
+            w.check("full storage", List.of(STORAGE_FAILED, "ready"), w.withLittleStorage(statements));
+            w.check("small rows confirmed after the rejection", TWO_ROWS, w.afterStart(ALL));
         }),
         new Case(R3_4, w -> {
             var running = w.filled();
@@ -555,6 +675,17 @@ static List<Case> cases() {
             w.check("missing name", "A database without storage needs a name.", message(() -> w.databases().startDatabase("")));
         }),
         new Case(R7_9, w -> {
+            var running = w.filled();
+            var client = Client.of(running);
+            w.check("large table", OK, client.run(LARGE));
+            largeRows(20).forEach(sql -> w.check("large row", OK, client.run(sql)));
+            w.stop(running);
+            var before = w.fingerprint(w.place());
+            w.check("start with too little storage", List.of("XBM0H"), w.withLittleStorage(List.of()));
+            w.check("place after the rejected start", before, w.fingerprint(w.place()));
+            w.check("rows after the next start", "[[20]]", w.afterStart(LARGE_COUNT));
+        }),
+        new Case(R7_9, w -> {
             w.stop(w.filled());
             var damaged = bytes(w.log());
             damaged[20] ^= 1;
@@ -570,7 +701,83 @@ static List<Case> cases() {
             write(foreign.resolve("notes.txt"), "notes".getBytes());
             w.check("start in a folder of something else", "XBM0A", w.startOutcome(foreign));
             w.check("folder of something else", "notes.txt:" + Arrays.hashCode("notes".getBytes()), w.fingerprint(foreign));
+        }),
+        new Case(R8_1, w -> {
+            var client = Client.of(w.filled());
+            var before = w.logSize();
+            var events = recorded(ConfirmationEvent.class, w.place().toString(), () -> client.run(THIRD));
+            w.check("bytes", List.of((w.logSize() - before) + " success"), fields(events, "bytes", "outcome"));
+        }),
+        new Case(R8_2, w -> {
+            var client = Client.of(w.filled());
+            List.of(OFF, THIRD).forEach(sql -> w.check(sql, OK, client.run(sql)));
+            breakStorage(w);
+            var events = recorded(ConfirmationEvent.class, w.place().toString(), () -> w.check("confirmation", "XSLA4", client.run("COMMIT")));
+            w.check("outcome", List.of("0 failed"), fields(events, "bytes", "outcome"));
+        }),
+        new Case(R8_3, w -> {
+            w.check("new", List.of("new 0 0 success"), startEvents(w, w::filled));
+            w.stop(w.start().running());
+            var stopped = w.logSize();
+            w.check("after a stop: state, start, table, rows and stop", List.of("stopped in order 5 %d success".formatted(stopped)),
+                    startEvents(w, () -> w.stop(w.start().running())));
+            w.crashed(THIRD);
+            var crashed = w.logSize();
+            w.check("after a crash: state, start and row", List.of("recovered after a crash 3 %d success".formatted(crashed)),
+                    startEvents(w, w::start));
+        }),
+        new Case(R8_4, w -> {
+            w.stop(w.filled());
+            var damaged = bytes(w.log());
+            damaged[20] ^= 1;
+            write(w.log(), damaged);
+            var events = recorded(StartEvent.class, w.place().toString(), () -> w.startOutcome(w.place()));
+            w.check("damaged data", List.of("rejected ZDB01"), fields(events, "note", "outcome", "sqlState"));
+        }),
+        new Case(R8_5, w -> {
+            var memory = "events-without-storage";
+            Runnable withoutStorage = () -> List.of(T, T_ROWS).forEach(Client.of(w.databases().startDatabase(memory).running())::run);
+            w.check("confirmation without storage", List.of(), recorded(ConfirmationEvent.class, memory, withoutStorage));
+            w.check("start without storage", List.of(), recorded(StartEvent.class, memory + "-2",
+                    () -> w.databases().startDatabase(memory + "-2")));
+            var client = Client.of(w.filled());
+            w.check("question", List.of(), recorded(ConfirmationEvent.class, w.place().toString(), () -> client.run(ALL)));
+            w.check("second start", List.of(), startEvents(w, w::start));
+        }),
+        new Case(R9_1, w -> {
+            w.check("with storage", List.of("1 2"), usage(w.place().toString(), w::filled, "tables", "rows"));
+            var memory = "usage-without-storage";
+            w.check("without storage", List.of("1 2"), usage(memory,
+                    () -> List.of(T, T_ROWS).forEach(Client.of(w.databases().startDatabase(memory).running())::run), "tables", "rows"));
+        }),
+        new Case(R9_2, w -> {
+            var running = w.filled();
+            var place = w.place().toString();
+            w.check("nothing open", List.of("0 0 0"), usage(place, () -> {}, "openUnits", "oldestUnitAge", "undoSteps"));
+            var writer = Client.of(running);
+            var reader = Client.of(running);
+            var events = recorded(UsageEvent.class, place, () -> {
+                List.of(OFF, THIRD, "INSERT INTO T VALUES (4, 'd')").forEach(writer::run);
+                List.of(OFF, ALL).forEach(reader::run);
+            });
+            w.check("a writer and a reader", List.of("2 2 2"), fields(events, "rows", "openUnits", "undoSteps"));
+            w.check("age", true, events.getFirst().getDuration("oldestUnitAge").isPositive());
+            List.of(writer, reader).forEach(client -> client.run("COMMIT"));
+            w.check("confirmed", List.of("4 0 0 0"), usage(place, () -> {}, "rows", "openUnits", "oldestUnitAge", "undoSteps"));
+        }),
+        new Case(R9_3, w -> {
+            var running = w.filled();
+            w.check("running", 1, recorded(UsageEvent.class, w.place().toString(), () -> {}).size());
+            w.check("stopped", List.of(), recorded(UsageEvent.class, w.place().toString(), () -> w.stop(running)));
         }));
+}
+
+static List<String> usage(String database, Runnable work, String... names) {
+    return fields(recorded(UsageEvent.class, database, work), names);
+}
+
+static List<String> startEvents(World w, Runnable work) {
+    return fields(recorded(StartEvent.class, w.place().toString(), work), "note", "entries", "bytes", "outcome");
 }
 
 static String copied(World w, RunningDatabase running, Path place) {
