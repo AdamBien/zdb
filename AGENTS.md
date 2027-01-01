@@ -6,7 +6,7 @@ zdb is an embedded relational database without dependencies. The process lives i
 - `/bug-fix` — the loop for fixing a bug
 - `/performance-round` — the loop for improving speed or memory
 - `/java-cli-script` — for `zdbBench`
-- Build and test with `zb`. Maven only publishes to Maven Central; never run it locally.
+- Build and test with `zb`. The `Publish to Maven Central` workflow publishes with `zcentral`; never run `zcentral -publish` locally.
 
 Skills are installed from [airails.dev](https://airails.dev).
 

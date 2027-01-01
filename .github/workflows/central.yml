@@ -30,20 +30,16 @@ jobs:
         with:
           distribution: corretto
           java-version: '25'
-          server-id: central
-          server-username-env-var: MAVEN_USERNAME
-          server-password-env-var: MAVEN_PASSWORD
           gpg-private-key: ${{ secrets.GPG_PRIVATE_KEY }}
-          gpg-passphrase-env-var: MAVEN_GPG_PASSPHRASE
 
       # Central rejects a duplicate anyway, but only after a build, a signing
-      # pass and an upload. published reads pom.xml and version.txt from the
-      # working directory and exits 0 when the coordinates are already taken, 1 when
+      # pass and an upload. published reads .zb and version.txt from the
+      # build directory and exits 0 when the coordinates are already taken, 1 when
       # they are free, and 2 when it got no usable answer. Only a clear "free" goes on.
       - name: Refuse to republish an existing version
         run: |
           answer=0
-          .github/workflows/published || answer=$?
+          "$GITHUB_WORKSPACE/.github/workflows/published" || answer=$?
           case "$answer" in
             1) ;;
             0) echo "That version is immutable. Run zbump, commit, then dispatch again."
@@ -58,7 +54,7 @@ jobs:
             -o zb.jar \
             https://github.com/AdamBien/zb/releases/latest/download/zb.jar
 
-      # On the PATH before the build, because zb runs zunit as its post-build hook.
+      # On the PATH before the build, because zb may run zunit as its post-build hook.
       - name: Fetch zunit
         run: |
           curl -fL --retry 8 --retry-delay 5 --retry-all-errors \
@@ -67,35 +63,29 @@ jobs:
           chmod +x zunit
           echo "$PWD" >> "$GITHUB_PATH"
 
-      - name: Build with zb
+      - name: Build
         run: java -jar zb.jar
 
-      # The POM sets maven.test.skip, so Maven's own build verifies nothing, and the
-      # hook of zb only warns when a test fails or zunit is missing. This step is the
-      # only test gate, and it runs against the same commit Maven is about to publish.
+      # The hook of zb only warns when a test fails or zunit is missing. This step is
+      # the only test gate, and it runs against the JAR zcentral is about to publish.
       - name: Test
         run: zunit
 
-      # version.txt is the source of truth; the literal in pom.xml is allowed to
-      # lag between releases and is overwritten here rather than trusted.
-      - name: Stamp POM version from version.txt
+      - name: Fetch zcentral
         run: |
-          mvn -B versions:set \
-            -DnewVersion="$(cat version.txt)" \
-            -DgenerateBackupPoms=false
+          curl -fL --retry 8 --retry-delay 5 --retry-all-errors \
+            -o zcentral \
+            https://raw.githubusercontent.com/AdamBien/zcentral/main/zcentral
+          chmod +x zcentral
+          echo "$PWD" >> "$GITHUB_PATH"
 
-      - name: Deploy to Central
-        run: mvn -B deploy
+      # Uploads and waits for the validation, leaving the irreversible step to a
+      # human: https://central.sonatype.com/publishing/deployments
+      - name: Publish to Central
+        run: zcentral -publish
         env:
           # Central Portal user token — a generated username/password pair,
           # not the portal login.
-          MAVEN_USERNAME: ${{ secrets.CENTRAL_TOKEN_USERNAME }}
-          MAVEN_PASSWORD: ${{ secrets.CENTRAL_TOKEN_PASSWORD }}
-          MAVEN_GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
-
-      # autoPublish is false in the POM: this uploads and waits for validation,
-      # leaving the irreversible step to a human.
-      - name: Confirm in the Portal
-        run: |
-          echo "Uploaded and validated $(cat version.txt)."
-          echo "Release it at https://central.sonatype.com/publishing/deployments"
+          CENTRAL_USERNAME: ${{ secrets.CENTRAL_TOKEN_USERNAME }}
+          CENTRAL_PASSWORD: ${{ secrets.CENTRAL_TOKEN_PASSWORD }}
+          GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}

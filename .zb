@@ -8,3 +8,7 @@ main.class=<discovered by zb>
 post.build.hook=zunit
 resources.dir=<discovered by zb>
 sources.dir=<discovered by zb>
+groupId=com.airhacks
+description=Zero-dependency embedded relational database for Java with a JDBC driver, in memory or on disk. Only the Java standard library is required.
+license.name=Apache-2.0
+license.url=https://www.apache.org/licenses/LICENSE-2.0.txt
