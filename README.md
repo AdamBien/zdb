@@ -344,6 +344,8 @@ zprofile app.jfr
 zfix
 ```
 
+To report a bug, [open an issue](https://github.com/AdamBien/zdb/issues/new?template=bug.md) with the [bug template](.github/ISSUE_TEMPLATE/bug.md). Its reproduction becomes the test that fails because of the bug.
+
 With a coding agent, the [`/bug-fix`](https://github.com/AdamBien/airails/tree/main/java/bug-fix) skill from [airails.dev](https://airails.dev) follows the steps below.
 
 1. When the fix will be on a path that every statement or confirmation takes, first open a round of [Performance changes](#performance-changes), with the expectation that no metric changes. A round starts only while all tests pass, so it comes before the new test.
@@ -357,6 +359,8 @@ With a coding agent, the [`/bug-fix`](https://github.com/AdamBien/airails/tree/m
 ## Performance changes
 
 [zround](https://github.com/AdamBien/zround) checks whether one change of zdb made it faster or smaller without making anything else worse. Its README explains the steps of a round. The scripts `zround`, `zcompare` and `zprofile` have to be on the PATH.
+
+To report a problem with speed or memory, [open an issue](https://github.com/AdamBien/zdb/issues/new?template=performance.md) with the [performance template](.github/ISSUE_TEMPLATE/performance.md). Its reproduction becomes a workload of `zdbBench` when none covers the problem yet, committed before the round.
 
 With a coding agent, the [`/performance-round`](https://github.com/AdamBien/airails/tree/main/java/performance-round) skill from [airails.dev](https://airails.dev) leads through a round.
 
