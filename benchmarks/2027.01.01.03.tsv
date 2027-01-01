@@ -1,0 +1,104 @@
+# Version: 2027.01.01.03
+# Commit: eb68877 with uncommitted changes
+# Date: 2027-01-01
+# Environment: Java 25.0.2+10-LTS, Mac OS X aarch64, 18 processors
+# Measured: 7 runs after 2 warm-ups, 3 heap runs
+benchmark	metric	unit	better	median	lower quartile	upper quartile
+insert, each confirmed	in-memory rate	ops/s	higher	114228.6	64617.4	117505.8
+insert, each confirmed	persistent rate	ops/s	higher	234.5	230.3	236.8
+insert, each confirmed	stored	bytes	lower	781618.0	781618.0	781618.0
+insert, each confirmed	heap confirmed	bytes	lower	31616.0	31616.0	31616.0
+insert, one unit of work	in-memory rate	ops/s	higher	16791.1	15457.0	16868.3
+insert, one unit of work	persistent rate	ops/s	higher	15182.0	13509.4	15223.7
+insert, one unit of work	stored	bytes	lower	868579.0	868579.0	868579.0
+insert, one unit of work	heap confirmed	bytes	lower	385320.0	385320.0	385320.0
+insert, one unit of work	heap open	bytes	lower	10188928.0	10188928.0	10188928.0
+select by key	in-memory rate	ops/s	higher	17656.1	17310.6	18095.2
+select by key	persistent rate	ops/s	higher	17494.1	17231.0	17626.8
+select by key	stored	bytes	lower	868579.0	868579.0	868579.0
+select by key	heap confirmed	bytes	lower	385368.0	385368.0	385368.0
+count and sum of all rows	in-memory rate	ops/s	higher	11630.7	9771.6	11827.6
+count and sum of all rows	persistent rate	ops/s	higher	9895.8	9708.6	11625.7
+count and sum of all rows	stored	bytes	lower	868579.0	868579.0	868579.0
+count and sum of all rows	heap confirmed	bytes	lower	385416.0	385416.0	385416.0
+update by key, one unit of work	in-memory rate	ops/s	higher	6227.2	6022.6	6472.7
+update by key, one unit of work	persistent rate	ops/s	higher	5769.7	5698.4	5907.6
+update by key, one unit of work	stored	bytes	lower	955540.0	955540.0	955540.0
+update by key, one unit of work	heap confirmed	bytes	lower	385456.0	385456.0	385456.0
+update by key, one unit of work	heap open	bytes	lower	18381064.0	18381064.0	18381064.0
+cursors, one unit of work	in-memory rate	ops/s	higher	3370.5	3088.8	3420.7
+cursors, one unit of work	persistent rate	ops/s	higher	3051.7	2993.9	3331.3
+cursors, one unit of work	stored	bytes	lower	955540.0	955540.0	955540.0
+cursors, one unit of work	heap confirmed	bytes	lower	385584.0	385584.0	385584.0
+cursors, one unit of work	heap open	bytes	lower	385952.0	385952.0	385952.0
+delete all rows	in-memory rate	ops/s	higher	7245780.2	5533689.2	7568601.1
+delete all rows	persistent rate	ops/s	higher	453963.1	406247.6	493120.4
+delete all rows	stored	bytes	lower	955611.0	955611.0	955611.0
+delete all rows	heap confirmed	bytes	lower	632.0	632.0	632.0
+create, fill and drop a table	in-memory rate	ops/s	higher	6396.5	5922.5	6544.4
+create, fill and drop a table	persistent rate	ops/s	higher	79.2	78.8	79.8
+create, fill and drop a table	stored	bytes	lower	1305601.0	1305601.0	1305601.0
+create, fill and drop a table	heap confirmed	bytes	lower	688.0	688.0	688.0
+join	in-memory rate	ops/s	higher	74.3	67.3	81.5
+rows of a subquery	in-memory rate	ops/s	higher	65.4	64.9	67.0
+sort by text	in-memory rate	ops/s	higher	6936.3	6891.2	6957.4
+group and count	in-memory rate	ops/s	higher	25198.4	24487.4	25829.8
+select by another column	in-memory rate	ops/s	higher	59116.2	55467.4	59877.1
+select by key	in-memory rate, 1000 rows	ops/s	higher	31987.6	31507.5	32003.8
+select by key	in-memory rate, 4000 rows	ops/s	higher	8847.8	8653.3	8874.2
+select by key	in-memory rate, 16000 rows	ops/s	higher	2522.7	2517.5	2525.0
+update by key	in-memory rate, 1000 rows	ops/s	higher	11230.4	11193.1	11315.3
+update by key	in-memory rate, 4000 rows	ops/s	higher	3603.9	3574.2	3611.6
+update by key	in-memory rate, 16000 rows	ops/s	higher	817.3	814.7	818.4
+insert	in-memory rate, 1000 rows	ops/s	higher	18180.3	18090.8	18204.9
+insert	in-memory rate, 4000 rows	ops/s	higher	5729.0	5723.5	5751.3
+insert	in-memory rate, 16000 rows	ops/s	higher	1174.0	1158.7	1178.5
+insert, each confirmed	in-memory rate	ops/s	higher	35621.0	33023.4	38866.6
+insert, each confirmed	persistent rate	ops/s	higher	228.6	228.2	232.0
+insert, each confirmed	stored	bytes	lower	781618.0	781618.0	781618.0
+insert, each confirmed	heap confirmed	bytes	lower	31616.0	31616.0	31616.0
+insert, one unit of work	in-memory rate	ops/s	higher	13685.0	13645.8	13831.0
+insert, one unit of work	persistent rate	ops/s	higher	11852.5	11689.3	11887.2
+insert, one unit of work	stored	bytes	lower	868579.0	868579.0	868579.0
+insert, one unit of work	heap confirmed	bytes	lower	385320.0	385320.0	385320.0
+insert, one unit of work	heap open	bytes	lower	10188928.0	10188928.0	10188928.0
+select by key	in-memory rate	ops/s	higher	17720.6	17450.8	18218.5
+select by key	persistent rate	ops/s	higher	17670.4	17188.5	17742.3
+select by key	stored	bytes	lower	868579.0	868579.0	868579.0
+select by key	heap confirmed	bytes	lower	385368.0	385368.0	385368.0
+count and sum of all rows	in-memory rate	ops/s	higher	11184.0	9575.7	11827.8
+count and sum of all rows	persistent rate	ops/s	higher	9765.7	9574.6	9932.1
+count and sum of all rows	stored	bytes	lower	868579.0	868579.0	868579.0
+count and sum of all rows	heap confirmed	bytes	lower	385416.0	385416.0	385416.0
+update by key, one unit of work	in-memory rate	ops/s	higher	5950.1	5816.4	6039.1
+update by key, one unit of work	persistent rate	ops/s	higher	5635.0	5611.5	5733.5
+update by key, one unit of work	stored	bytes	lower	955540.0	955540.0	955540.0
+update by key, one unit of work	heap confirmed	bytes	lower	385456.0	385456.0	385456.0
+update by key, one unit of work	heap open	bytes	lower	18381064.0	18381064.0	18381064.0
+cursors, one unit of work	in-memory rate	ops/s	higher	3169.5	3068.1	3395.8
+cursors, one unit of work	persistent rate	ops/s	higher	3032.4	2538.8	3057.6
+cursors, one unit of work	stored	bytes	lower	955540.0	955540.0	955540.0
+cursors, one unit of work	heap confirmed	bytes	lower	385584.0	385584.0	385584.0
+cursors, one unit of work	heap open	bytes	lower	385952.0	385952.0	385952.0
+delete all rows	in-memory rate	ops/s	higher	5940583.4	5229719.2	7222035.5
+delete all rows	persistent rate	ops/s	higher	504567.9	490083.2	531081.3
+delete all rows	stored	bytes	lower	955611.0	955611.0	955611.0
+delete all rows	heap confirmed	bytes	lower	632.0	632.0	632.0
+create, fill and drop a table	in-memory rate	ops/s	higher	6266.4	5991.5	6662.0
+create, fill and drop a table	persistent rate	ops/s	higher	76.8	76.7	77.3
+create, fill and drop a table	stored	bytes	lower	1305601.0	1305601.0	1305601.0
+create, fill and drop a table	heap confirmed	bytes	lower	688.0	688.0	688.0
+join	in-memory rate	ops/s	higher	81.4	77.6	85.1
+rows of a subquery	in-memory rate	ops/s	higher	67.9	67.0	68.9
+sort by text	in-memory rate	ops/s	higher	6893.3	6745.9	6963.4
+group and count	in-memory rate	ops/s	higher	25691.3	24852.3	25818.1
+select by another column	in-memory rate	ops/s	higher	59667.3	58996.6	61734.5
+select by key	in-memory rate, 1000 rows	ops/s	higher	31240.2	31134.7	31714.8
+select by key	in-memory rate, 4000 rows	ops/s	higher	8841.4	8739.3	8854.0
+select by key	in-memory rate, 16000 rows	ops/s	higher	2486.1	2437.8	2490.4
+update by key	in-memory rate, 1000 rows	ops/s	higher	11128.7	10957.1	11217.2
+update by key	in-memory rate, 4000 rows	ops/s	higher	3542.0	3540.9	3606.1
+update by key	in-memory rate, 16000 rows	ops/s	higher	855.2	787.6	857.0
+insert	in-memory rate, 1000 rows	ops/s	higher	14792.4	14641.2	15082.2
+insert	in-memory rate, 4000 rows	ops/s	higher	5537.8	5530.7	5733.4
+insert	in-memory rate, 16000 rows	ops/s	higher	1137.9	1131.8	1140.3

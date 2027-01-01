@@ -370,3 +370,84 @@ create, fill and drop a table, alone, 4 times each in turn: no difference, -0%
 before  6.857  7.011  7.029  7.061 operations per second
 after   6.871  6.984  6.998  7.007 operations per second
 ```
+
+## 07 delete looks up each row
+- Date: 2027-01-01
+- Environment: Java 25.0.4.1+8-LTS, Linux aarch64, 8 processors
+- Workload: delete all rows
+- Expectation: the in-memory rate of `delete all rows` becomes at least 10 times as high, because `Changes.remove` (100 %) no longer searches the list of the named rows for every row of the table, which made the cost grow with the square of the rows. Its persistent rate rises too, but less, since one confirmation still waits for the disk. Every other metric stays: no other workload removes rows with `DELETE`, and the set of the named rows is released with the statement
+- Decision: kept. The expectation held, and the gain is far larger than the 10 times it asked for: `delete all rows`, 2,200 rows with one statement, is 66 times as fast in memory, from 119,206 to 7,892,848 rows per second, and 27 times on disk. Measured alone, four times each in turn, it is about 130 times as fast in memory. The expectation named only a lower limit. `join`, `select by key` with 1000 and 16000 rows, `update by key` with 4000 rows and `insert` with 1000 rows, reported as unclear, do not differ: measured alone, by 2 % and less. No metric got worse
+
+### Before
+```
+delete all rows: 151,266 operations per second, 587 runs, 85% of the time in the benchmark
+method                                        own time  with calls  allocation
+Changes.remove                                    100%        100%         97%
+OpenSession.request                                 0%        100%          1%
+```
+
+### Result
+```
+         benchmark                       metric                            before       after   change
+better   delete all rows                 in-memory rate                   119,206   7,892,848  +6,521%
+better   delete all rows                 persistent rate                  116,215   3,190,563  +2,645%
+unclear  join                            in-memory rate                      48.7        59.1     +21%
+unclear  select by key                   in-memory rate, 1000 rows         30,712      27,478     -11%
+unclear  select by key                   in-memory rate, 16000 rows         2,070       2,319     +12%
+unclear  update by key                   in-memory rate, 4000 rows          3,119       2,571     -18%
+unclear  insert                          in-memory rate, 1000 rows         18,901      15,790     -16%
+2 better, 0 worse, 5 unclear, 42 noise
+unclear: measure again and pass all files of a version, separated by commas
+
+delete all rows: 16,397,702 operations per second, 4535 runs, 6% of the time in the benchmark
+method                                        own time  with calls  allocation
+Changes.remove                                     95%         98%         25%
+Calls.answerOf                                      2%        100%          0%
+Table.position                                      2%          2%          0%
+Changes.check                                       0%          2%          0%
+Changes.requireDistinctKeys                         0%          2%          0%
+Changes$Target.positions                            0%          2%          0%
+OpenSession.words                                   0%          0%         75%
+```
+
+### Alone
+```
+delete all rows, alone, 4 times each in turn: better, +13106%
+before  111,493  118,378  119,098  119,527 operations per second
+after   15,102,899  15,636,806  15,724,932  15,736,922 operations per second
+```
+
+### Alone
+```
+join, alone, 4 times each in turn: no difference, -2%
+before  94  95  96  99 operations per second
+after   94  94  94  96 operations per second
+```
+
+### Alone
+```
+select by key, 1000 rows, alone, 4 times each in turn: no difference, -0%
+before  37,465  37,514  37,676  37,865 operations per second
+after   36,765  37,176  37,640  37,775 operations per second
+```
+
+### Alone
+```
+select by key, 16000 rows, alone, 4 times each in turn: no difference, +1%
+before  2,211  2,244  2,250  2,255 operations per second
+after   2,253  2,267  2,274  2,296 operations per second
+```
+
+### Alone
+```
+update by key, 4000 rows, alone, 4 times each in turn: no difference, -1%
+before  3,534  3,562  3,585  3,607 operations per second
+after   3,457  3,505  3,543  3,593 operations per second
+```
+
+### Alone
+```
+insert, 1000 rows, alone, 4 times each in turn: no difference, +2%
+before  19,438  19,945  20,067  20,702 operations per second
+after   20,347  20,363  20,517  20,620 operations per second
+```

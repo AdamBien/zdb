@@ -1,7 +1,9 @@
 package airhacks.zdb.rows.control;
 
 import static airhacks.zdb.rows.Requirement.Rn.*;
+import java.util.Collections;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -326,7 +328,9 @@ public class Changes {
         var scope = target.scope(exposedName);
         draft.validate(condition, scope);
         var named = draft.rows(target).stream().filter(row -> draft.holds(condition, scope, row)).toList();
-        remove(draft, target, row -> named.stream().anyMatch(candidate -> candidate == row));
+        var removed = Collections.<Row>newSetFromMap(new IdentityHashMap<>());
+        removed.addAll(named);
+        remove(draft, target, removed::contains);
         check(draft, target, REMOVE);
         draft.keep();
         return Outcome.of(named.size());

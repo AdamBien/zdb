@@ -14,10 +14,11 @@ Each change of zdb for speed or memory is a round with [zround](https://github.c
 | 06 | the key of every row was built with two streams | insert, 4,000 rows | 2,889 ops/s | 5,775 ops/s | 2.0 times |
 | 06 | | insert, 16,000 rows | 735 ops/s | 1,172 ops/s | 1.6 times |
 | 06 | | update by key, 16,000 rows | 562 ops/s | 813 ops/s | 1.4 times |
+| 07 | each row of the table was searched in the list of the rows to delete | delete all rows, 2,200 rows | 119,206 rows/s | 7,892,848 rows/s | 66 times |
 
 - The table shows a selection; `rounds.md` lists every metric that changed.
 - All rates are in memory, in operations per second. A commit to disk mostly waits for the disk, and no round has made that faster.
-- Compare only within a row. Rounds 01 to 05 ran on Linux with 8 processors, round 06 on a Mac with 18, so the gains of different rounds cannot be multiplied.
+- Compare only within a row. Rounds 01 to 05 and 07 ran on Linux with 8 processors, round 06 on a Mac with 18, so the gains of different rounds cannot be multiplied.
 
 Rounds 03 and 05 fixed bugs on the path of every commit. They were expected to change no metric, and none got worse.
 
