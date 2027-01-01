@@ -1,16 +1,85 @@
 # zdb
 
-Embedded relational database for Java: one 365 kB jar, no dependencies, in memory or on disk.
+zdb is a relational database in one 376 kB jar. It runs inside a Java application, in memory or on disk, and answers a subset of Derby's SQL through JDBC.
 
-zdb runs in the application's process, without a server. The application reaches it through JDBC or zdb's own sessions and works on its data in a subset of Derby's SQL, in transactions whose committed changes survive a crash.
+- **376 kB, zero dependencies.** One jar on top of the JDK's own modules: no server, no native library, no transitive dependencies. See [Use](#use).
+- **About 120 ms to the first answer.** This is what starting a new in-memory database, creating a table, inserting a row and selecting it adds to a Java program that only prints the same line. Measured from a cold JVM with compiled classes, on Linux with Java 25.
+- **A committed change survives a crash.** On disk, a commit returns only after its changes are forced to storage. The [tests](test/RecoveryTest.java) end a process without a shutdown and check the rows at the next start.
+- **Observable with the JDK alone.** Every statement and every commit to disk is a JDK Flight Recorder event. See [Observability](#observability).
 
-The vision: zdb is the memory of an agent such as [zsmith](https://github.com/AdamBien/zsmith). The agent already speaks SQL, so it needs no memory API: it reads the schema from the system tables and writes its queries on the fly. zdb also suits other applications that keep small relational data in their own process, such as an issue tracker.
+zdb suits small data, such as the [memory of an agent](#purpose-and-origin): every query scans whole tables, and every commit writes all rows of each changed table. See [Status](#status) for the other limits.
 
-zdb is built from specs, with [Apache Derby](https://db.apache.org/derby/) as the behavioral reference: every supported statement is specified to return the result Derby's tests record or expect. Derby's ideas and code are reused where they fit a spec. The specs, and the sections below that come from them, say *unit of work* for a transaction, *confirmed* for committed and *built-in tables* for system tables.
+## Quick start
 
-## Example
+With Java 25 or later, download the jar from Maven Central:
 
-The driver registers itself; the application needs only a JDBC URL:
+```
+curl -fo zdb.jar https://repo1.maven.org/maven2/com/airhacks/zdb/2027.01.01.02/zdb-2027.01.01.02.jar
+```
+
+Save this as `Notes.java` next to it:
+
+```java
+import module java.sql;
+
+void main() throws SQLException {
+    try (var connection = DriverManager.getConnection("jdbc:zdb:memory:notes;create=true");
+         var statement = connection.createStatement()) {
+        statement.executeUpdate("CREATE TABLE NOTES (ID INT NOT NULL PRIMARY KEY, NOTE VARCHAR(200))");
+        statement.executeUpdate("INSERT INTO NOTES VALUES (1, 'zdb runs in the application')");
+        try (var rows = statement.executeQuery("SELECT ID, NOTE FROM NOTES")) {
+            while (rows.next()) {
+                IO.println(rows.getInt("ID") + " " + rows.getString("NOTE"));
+            }
+        }
+    }
+}
+```
+
+Run it:
+
+```
+java -cp zdb.jar Notes.java
+```
+
+It prints:
+
+```
+1 zdb runs in the application
+```
+
+To keep the notes, replace `memory:notes` with `notes`: zdb then stores them in the directory `notes`. The table and the row exist after the first run, so remove the two `executeUpdate` lines before the second.
+
+## Use
+
+Put `zdb.jar` on the application's class path, or add zdb as a dependency from [Maven Central](https://central.sonatype.com/artifact/com.airhacks/zdb):
+
+```xml
+<dependency>
+    <groupId>com.airhacks</groupId>
+    <artifactId>zdb</artifactId>
+    <version>2027.01.01.02</version>
+</dependency>
+```
+
+### JDBC
+
+The driver registers itself; the application needs only a JDBC URL. It follows Derby's shape with zdb's prefix:
+
+| URL | Database |
+|---|---|
+| `jdbc:zdb:memory:<name>` | an in-memory database with that name |
+| `jdbc:zdb:<path>` | a database stored at that path |
+| `…;create=true` | creates the database when it does not exist |
+
+- A connection starts the database when it is not running. Without `create=true`, a database that does not exist is rejected with Derby's error `XJ004`.
+- A database outlives its connections. When the application ends, zdb stops the databases that connections started; an in-memory database is discarded.
+- All attributes except `create=true` are ignored, including `shutdown`, `user` and `password`.
+- A connection supports prepared statements, batches, transaction control (`setAutoCommit`, `commit`, `rollback`), savepoints and named cursors.
+- `getMetaData()` describes tables, columns, primary keys, indexes and schemas.
+- An error carries Derby's SQL state and text.
+
+With values passed for `?` marks, as the body of `main` in `Notes.java`:
 
 ```java
 try (var connection = DriverManager.getConnection("jdbc:zdb:memory:notes;create=true")) {
@@ -33,36 +102,7 @@ try (var connection = DriverManager.getConnection("jdbc:zdb:memory:notes;create=
 }
 ```
 
-## Use
-
-Put `zdb.jar` on the application's class path, or add zdb as a dependency from [Maven Central](https://central.sonatype.com/artifact/com.airhacks/zdb):
-
-```xml
-<dependency>
-    <groupId>com.airhacks</groupId>
-    <artifactId>zdb</artifactId>
-    <version>2027.01.01.02</version>
-</dependency>
-```
-
-### JDBC
-
-The URL follows Derby's shape with zdb's prefix:
-
-| URL | Database |
-|---|---|
-| `jdbc:zdb:memory:<name>` | an in-memory database with that name |
-| `jdbc:zdb:<path>` | a database stored at that path |
-| `…;create=true` | creates the database when it does not exist |
-
-- A connection starts the database when it is not running. Without `create=true`, a database that does not exist is rejected with Derby's error `XJ004`.
-- A database outlives its connections. When the application ends, zdb stops the databases that connections started; an in-memory database is discarded.
-- All attributes except `create=true` are ignored, including `shutdown`, `user` and `password`.
-- A connection supports prepared statements, batches, transaction control (`setAutoCommit`, `commit`, `rollback`), savepoints and named cursors.
-- `getMetaData()` describes tables, columns, primary keys, indexes and schemas.
-- An error carries Derby's SQL state and text.
-
-[`zdbJdbcDemo`](zdbJdbcDemo) is a runnable script with more statements.
+[`zdbJdbcDemo`](zdbJdbcDemo) is a script with more statements. It runs in a clone of this repository after a [build](#build-and-test).
 
 ### Sessions
 
@@ -84,14 +124,14 @@ databases.stopDatabase(database);
 
 `Databases` is in `airhacks.zdb.recovery.boundary`, `Sessions` in `airhacks.zdb.sessions.boundary`. A database started with a name instead of a path (`startDatabase("scratch")`) is in-memory. A JDBC URL also reaches a running database that was started this way.
 
-[`zdbDemo`](zdbDemo) is a runnable script with more statements.
+[`zdbDemo`](zdbDemo) is a script with more statements. It runs in a clone of this repository after a [build](#build-and-test).
 
 ## Observability
 
-zdb emits JDK Flight Recorder events under the category `zdb`. It starts no recording itself: any recording of the application's process holds them.
+zdb emits JDK Flight Recorder events under the category `zdb`. It starts no recording itself: any recording of the application's process holds them, here of the [quick start](#quick-start):
 
 ```
-java -XX:StartFlightRecording=filename=app.jfr,settings=profile -cp zdb.jar App.java
+java -XX:StartFlightRecording=filename=app.jfr,settings=profile -cp zdb.jar Notes.java
 jfr print --events 'airhacks.zdb.*' app.jfr
 ```
 
@@ -110,7 +150,7 @@ jfr print --events 'airhacks.zdb.*' app.jfr
 
 ### Memory usage
 
-The JDK records the heap, `Usage` tells which database fills it. A recording can shorten the period:
+The JDK records the heap, `Usage` tells which database fills it. A recording can shorten the period, here for an application `App.java`:
 
 ```
 java '-XX:StartFlightRecording=filename=app.jfr,settings=profile,+airhacks.zdb.recovery.Usage#period=1s' -cp zdb.jar App.java
@@ -145,6 +185,14 @@ jfr print --events StatementText sql.jfr
 
 - **The recording then holds data.** Values written into a statement are recorded: `VALUES (1, 'secret')` puts `secret` into the file. Values passed for `?` marks are not.
 - While one recording has `StatementText` on, every other recording of the same process receives it too.
+
+## Purpose and origin
+
+zdb runs in the application's process, without a server. The application reaches it through JDBC or zdb's own sessions and works on its data in a subset of Derby's SQL, in transactions whose committed changes survive a crash.
+
+The vision: zdb is the memory of an agent such as [zsmith](https://github.com/AdamBien/zsmith). The agent already speaks SQL, so it needs no memory API: it reads the schema from the system tables and writes its queries on the fly. zdb also suits other applications that keep small relational data in their own process, such as an issue tracker.
+
+zdb is built from specs, with [Apache Derby](https://db.apache.org/derby/) as the behavioral reference: every supported statement is specified to return the result Derby's tests record or expect. Derby's ideas and code are reused where they fit a spec. The specs, and the sections below that come from them, say *unit of work* for a transaction, *confirmed* for committed and *built-in tables* for system tables.
 
 ## SQL subset
 
@@ -240,11 +288,9 @@ Known limits:
 - The manually started `Publish to Maven Central` workflow uploads `com.airhacks:zdb` in the version from `version.txt`; the upload is released in the Central Portal by hand.
 - A spec statement without a test is listed in a `test/<Capability>Pending.java` file, which is outside the test run, never left out silently.
 
-## Prerequisites
-
-Java 25+, [zb](https://github.com/AdamBien/zb), [zunit](https://github.com/AdamBien/zunit)
-
 ## Build and test
+
+Requires Java 25+, [zb](https://github.com/AdamBien/zb) and [zunit](https://github.com/AdamBien/zunit).
 
 ```
 zb
@@ -254,8 +300,8 @@ zb
 
 | | |
 |---|---|
-| Size of `zbo/zdb.jar` | 365 kB (365,020 bytes) |
-| Sources | 101 files, about 12,500 lines |
+| Size of `zbo/zdb.jar` | 376 kB (376,462 bytes) |
+| Sources | 103 files, about 12,800 lines |
 | Compile and package | under 1 second |
 | Full build with the 17 test classes | about 6.5 seconds |
 
