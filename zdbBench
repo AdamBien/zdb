@@ -6,7 +6,7 @@ import airhacks.zdb.recovery.boundary.Databases;
 import airhacks.zdb.recovery.control.RunningDatabase;
 
 String name = MethodHandles.lookup().lookupClass().getName();
-String version = "2026-12-31.2";
+String version = "2027-01-01.1";
 
 static final int ROWS = 2_000;
 static final int CONFIRMED_ROWS = 200;
@@ -135,20 +135,24 @@ static final List<Benchmark> QUERIES = List.of(
         query("rows of a subquery", 3, "SELECT ID FROM BENCH WHERE ID IN (SELECT AMOUNT FROM BENCH)"),
         query("sort by text", 50, "SELECT ID, NOTE FROM BENCH ORDER BY NOTE"),
         query("group and count", 100, "SELECT AMOUNT, COUNT(*) FROM BENCH GROUP BY AMOUNT"),
-        query("select by another column", 100, "SELECT ID FROM BENCH WHERE AMOUNT = 7"));
+        query("select by another column", 100, "SELECT ID FROM BENCH WHERE AMOUNT = 7"),
+        query("select by pattern", 100, "SELECT ID FROM BENCH WHERE NOTE LIKE 'note 1%'"),
+        new Benchmark("read all rows", QUERY_ROWS, 100, false, connection -> readAll(connection, QUERY_ROWS, 100)));
 
 static Benchmark query(String label, int operations, String question) {
     return new Benchmark(label, QUERY_ROWS, operations, false, connection -> ask(connection, question, operations));
 }
 
 /// The same work on a table of the given size. Each statement is confirmed, so no undo state adds to the cost of the size.
-/// The inserts come last, because they make the table larger.
+/// The inserts come last, because they make the table larger. The ones with a foreign key follow them and leave it as it is.
 static List<Benchmark> sized(int rows) {
     var step = rows / SIZED_OPERATIONS;
     return List.of(
             new Benchmark("select by key", rows, SIZED_OPERATIONS, false, connection -> selectByKey(connection, SIZED_OPERATIONS, step)),
             new Benchmark("update by key", rows, SIZED_OPERATIONS, false, connection -> update(connection, SIZED_OPERATIONS, step)),
-            new Benchmark("insert", rows, SIZED_OPERATIONS, false, connection -> insert(connection, rows, SIZED_OPERATIONS)));
+            new Benchmark("insert", rows, SIZED_OPERATIONS, false, connection -> insert(connection, rows, SIZED_OPERATIONS)),
+            new Benchmark("insert with a foreign key", rows, SIZED_OPERATIONS, false,
+                    connection -> insertReferring(connection, SIZED_OPERATIONS, step)));
 }
 
 /// The middle of several runs of one metric, with the quartiles around it.
@@ -281,6 +285,39 @@ static void ask(Connection connection, String question, int count) throws SQLExc
                 requireRow(rows.next(), run);
             }
         }
+    }
+}
+
+/// Takes every value of every row, as an application that shows a whole table does. The other questions stop at the first row.
+static void readAll(Connection connection, int expected, int count) throws SQLException {
+    try (var statement = connection.createStatement()) {
+        for (var run = 0; run < count; run++) {
+            try (var rows = statement.executeQuery("SELECT ID, NOTE, AMOUNT FROM BENCH")) {
+                var read = 0;
+                while (rows.next()) {
+                    rows.getInt(1);
+                    rows.getString(2);
+                    rows.getInt(3);
+                    read++;
+                }
+                requireRow(read == expected, read);
+            }
+        }
+    }
+}
+
+/// Each row refers to another row of the filled table. The table of these rows is removed again, so each run starts with an empty one.
+static void insertReferring(Connection connection, int count, int step) throws SQLException {
+    try (var statement = connection.createStatement()) {
+        statement.executeUpdate("CREATE TABLE REFERRING (ID INT NOT NULL PRIMARY KEY, BENCH_ID INT REFERENCES BENCH (ID))");
+        try (var insert = connection.prepareStatement("INSERT INTO REFERRING VALUES (?, ?)")) {
+            for (var id = 0; id < count; id++) {
+                insert.setInt(1, id);
+                insert.setInt(2, id * step);
+                insert.executeUpdate();
+            }
+        }
+        statement.executeUpdate("DROP TABLE REFERRING");
     }
 }
 
